@@ -704,14 +704,19 @@ async def list_range(
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[AttendanceOut]:
     """Every marked record between two dates (inclusive) — powers the view/report
-    and monthly-grid attendance pages."""
-    q = select(AttendanceRecord).where(
-        AttendanceRecord.date >= start,
-        AttendanceRecord.date <= end,
-        AttendanceRecord.person_type == person_type,
-    ).order_by(AttendanceRecord.date)
+    and monthly-grid attendance pages.
+
+    Reads the six columns it returns, not whole ORM rows: a month of a school is
+    ~20k records, and building (and identity-mapping) an entity for each cost
+    more than the query itself."""
+    a = AttendanceRecord
+    q = select(a.id, a.person_type, a.person_id, a.date, a.status, a.section_id).where(
+        a.date >= start,
+        a.date <= end,
+        a.person_type == person_type,
+    ).order_by(a.date)
     q = await _scoped_to_my_sections(q, principal, db, person_type)
-    rows = list((await db.execute(q)).scalars())
+    rows = (await db.execute(q)).all()
     return [
         AttendanceOut(
             id=str(r.id), person_type=r.person_type, person_id=str(r.person_id),

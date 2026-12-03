@@ -8,6 +8,31 @@ const inp =
 
 /* ---------------- Modal shell ---------------- */
 
+// Open modals, oldest first. Esc closes only the top one, so a confirmation
+// opened over an edit panel goes first and the panel stays.
+const openModals: symbol[] = [];
+
+/** Esc closes the modal, as people expect, unless something inside used the key itself. */
+function useEscapeToClose(onClose: () => void) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const id = Symbol("modal");
+    openModals.push(id);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+      if (openModals[openModals.length - 1] !== id) return;
+      e.preventDefault();
+      close.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      openModals.splice(openModals.indexOf(id), 1);
+    };
+  }, []);
+}
+
 export function ModalShell({
   title,
   subtitle,
@@ -22,6 +47,7 @@ export function ModalShell({
   /** A prompt or a short form: a small centred box. Everything else fills the area beside the sidebar. */
   compact?: boolean;
 }) {
+  useEscapeToClose(onClose);
   return (
     <div className={compact ? "fixed inset-0 z-50 flex items-center justify-center p-4" : "fixed inset-0 top-[var(--top-h,0px)] left-[var(--nav-w,0px)] z-50 flex"} role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm" onClick={onClose} />
@@ -236,7 +262,10 @@ export function SearchBar({
         <input
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          onKeyDown={(e) => e.key === "Escape" && onChange("")}
+          onKeyDown={(e) => {
+            // Esc clears a typed search first; only an empty box lets it close a modal around it.
+            if (e.key === "Escape" && value) { e.preventDefault(); onChange(""); }
+          }}
           placeholder={placeholder}
           aria-label={label}
           className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-10 text-sm outline-none placeholder:text-slate-400 focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
@@ -279,14 +308,15 @@ export function Toast({ message }: { message: string }) {
  * trees. Small individually; the kind of thing that shows up as heap that never
  * comes back down over a long session.
  */
-export function useToast(): [string, (msg: string) => void] {
+export function useToast(): [string, (msg: string, ms?: number) => void] {
   const [msg, setMsg] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const notify = useCallback((m: string) => {
+  // `ms`: how long it stays. An error worth reading needs longer than "Saved." does.
+  const notify = useCallback((m: string, ms = 2600) => {
     if (timer.current) clearTimeout(timer.current);
     setMsg(m);
-    timer.current = setTimeout(() => setMsg(""), 2600);
+    timer.current = setTimeout(() => setMsg(""), ms);
   }, []);
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);

@@ -1,7 +1,9 @@
 """auth-service configuration — extends the shared base settings."""
 
+import ipaddress
 from functools import lru_cache
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import NoDecode
@@ -69,8 +71,27 @@ class AuthSettings(BaseServiceSettings):
             return None
         return v
 
+    def site_url(self) -> str:
+        """The central website, e.g. https://skolarbot.com.
+
+        Plain http on a local or private-network domain: a development setup on
+        localhost:3000 serves no https, and an https link there leads nowhere.
+        """
+        domain = self.portal_domain.strip().rstrip("/")
+        host = urlsplit(f"//{domain}").hostname or ""
+        try:
+            ip = ipaddress.ip_address(host)
+            local = ip.is_private or ip.is_loopback
+        except ValueError:
+            local = host == "localhost" or host.endswith((".localhost", ".local"))
+        return f"{'http' if local else 'https'}://{domain}"
+
     def reset_page_url(self) -> str:
-        return (self.password_reset_url or f"https://{self.portal_domain}/reset-password").rstrip("/")
+        return (self.password_reset_url or f"{self.site_url()}/reset-password").rstrip("/")
+
+    def login_page_url(self) -> str:
+        """Where a school account signs in (the website's /login)."""
+        return f"{self.site_url()}/login"
 
 
 

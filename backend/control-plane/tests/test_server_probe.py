@@ -105,7 +105,26 @@ async def test_address_holding_another_key_fails(monkeypatch):
     assert out["ok"] is False and out["key"] == "wrong"
 
 
+class _Result:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return iter(self._rows)
+
+    def scalar_one_or_none(self):
+        return None
+
+
 class _DB:
+    """Saves nothing; ``rows`` are the servers already registered."""
+
+    def __init__(self, rows=()):
+        self.rows = list(rows)
+
+    async def execute(self, stmt):
+        return _Result(self.rows)
+
     async def flush(self):
         return None
 

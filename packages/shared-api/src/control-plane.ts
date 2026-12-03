@@ -281,6 +281,8 @@ export const cp = {
   testDeployment: (body: { api_url: string; deployment_id?: string }) =>
     apiFetch<CpDeploymentProbe>("/api/cp/deployments/test", json("POST", body)),
   rotateDeploymentKey: (id: string) => apiFetch<CpDeploymentCreated>(`/api/cp/deployments/${id}/rotate-key`, json("POST")),
+  /** Only an empty server other than the primary; the server refuses the rest. */
+  deleteDeployment: (id: string) => apiFetch<void>(`/api/cp/deployments/${id}`, json("DELETE")),
   checkDeployment: (id: string) => apiFetch<{ ok: boolean; error?: string }>(`/api/cp/deployments/${id}/check`, json("POST")),
   syncDeployment: (id: string) =>
     apiFetch<{ schools: number; added: number; moved: number; pushed: number }>(`/api/cp/deployments/${id}/sync`, json("POST")),

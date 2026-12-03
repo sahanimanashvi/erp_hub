@@ -65,15 +65,14 @@ async def send_temp_password_email(
     # Role-aware wording: super-admin onboarding (role=None) keeps the principal
     # phrasing; teacher/staff provisioning reads "A teacher account …" etc.
     account = f"A {role} account" if role else "A principal account"
-    portal = "your Skolar portal" if role else "the principal portal"
     subject = "Your Skolar login credentials"
     body = (
         "Welcome to Skolar!\n\n"
         f"{account} has been set up for you at {school}.\n\n"
+        f"    Sign in at:         {settings.login_page_url()}\n"
         f"    Login email:        {to}\n"
         f"    Temporary password: {password}\n\n"
-        f"Sign in at {portal}, then change your password from "
-        "Settings → Security.\n\n"
+        "After signing in, change your password from Settings → Security.\n\n"
         "If you didn't expect this email, you can ignore it.\n\n"
         "— The Skolar team"
     )

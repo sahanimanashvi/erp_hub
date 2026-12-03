@@ -13,15 +13,23 @@ export const btnGhost =
 export const btnSmall =
   "inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-ink-700 transition hover:bg-slate-50 disabled:opacity-50";
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+/** A labelled control. An `error` replaces the hint while it applies. */
+export function Field({
+  label, hint, error, children,
+}: { label: string; hint?: string; error?: string | null; children: ReactNode }) {
   return (
     <div>
       <label className="mb-1.5 block text-sm font-semibold text-slate-700">{label}</label>
       {children}
-      {hint && <p className="mt-1 text-xs text-slate-400">{hint}</p>}
+      {error
+        ? <p className="mt-1 text-xs font-medium text-rose-600" role="alert">{error}</p>
+        : hint && <p className="mt-1 text-xs text-slate-400">{hint}</p>}
     </div>
   );
 }
+
+/** The red outline for a control whose value is refused. */
+export const inpBad = "border-rose-300 focus:border-rose-400 focus:ring-rose-100";
 
 /** 1234567 -> "1.23M"; tokens are read in millions, not digits. */
 export function fmtTokens(n: number): string {

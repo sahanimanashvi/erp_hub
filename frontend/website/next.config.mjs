@@ -253,8 +253,11 @@ const nextConfig = {
     "*.xenocipher.com",
     "*.xenochiper.com",
   ],
-  // Lean, self-contained production server for Docker.
-  output: "standalone",
+  // Lean, self-contained production server for Docker. NEXT_STANDALONE=0 skips
+  // it for a plain `next build && next start`: on Windows without Developer Mode
+  // the standalone copy fails creating pnpm's symlinks (EPERM), and that server
+  // never uses it anyway.
+  output: process.env.NEXT_STANDALONE === "0" ? undefined : "standalone",
   // scripts/build-portals.sh builds into .next-build and swaps it in when done.
   distDir: process.env.NEXT_BUILD_DIR || ".next",
   // Trace workspace deps from the monorepo root (pnpm symlinks).

@@ -20,7 +20,7 @@ from app.models import Plan  # noqa: E402
 from skolar_common.rbac import Principal, Role  # noqa: E402
 
 SUPER = Principal(user_id=str(uuid.uuid4()), role=Role.SUPERADMIN)
-DEPLOYMENT = SimpleNamespace(id=uuid.uuid4(), code="primary", status="active")
+DEPLOYMENT = SimpleNamespace(id=uuid.uuid4(), code="primary", status="active", kind="shared")
 
 
 class _DB:

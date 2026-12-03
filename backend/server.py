@@ -56,10 +56,15 @@ if _COMMON.is_dir() and str(_COMMON) not in sys.path:
 #
 # override=False: a real environment variable (pm2 env, systemd, a shell export)
 # still wins over the file, which is what a deployment expects.
+#
+# Then the repository's own .env (ERP_POC/.env), which holds the mail settings
+# (GRAPH_*) that send new logins their credentials. Read second, so it only
+# fills in what the environment and backend/.env leave unset.
 try:
     from dotenv import load_dotenv
 
     load_dotenv(BACKEND_DIR / ".env", override=False)
+    load_dotenv(REPO_ROOT / ".env", override=False)
 except ImportError:  # python-dotenv absent — Settings still work, os.getenv won't
     pass
 

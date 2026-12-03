@@ -8,8 +8,10 @@ does not answer is reported as unreachable — never treated as empty.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import httpx
 from skolar_common.logging import get_logger
@@ -31,17 +33,43 @@ class CellError(RuntimeError):
         self.status = status
 
 
+# RFC 1918 and IPv6 unique-local: private networks proper. Not Python's wider
+# is_private, which also counts documentation and other reserved ranges.
+_PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+))
+
+
+def private_host(host: str) -> bool:
+    """A host reached only on this machine or a private network, where plain http is normal:
+    localhost, a loopback or private-range IP, or a single-label name (a Docker or
+    Kubernetes service)."""
+    host = host.lower()
+    if host == "localhost" or "." not in host and ":" not in host:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or any(ip in net for net in _PRIVATE_NETS if ip.version == net.version)
+
+
 def portal_urls(d: Deployment) -> dict[str, str]:
-    """Where people reach this server's portals."""
+    """Where people reach this server's portals.
+
+    https, except on a local or private-network domain: a development setup on
+    localhost:3000 serves plain http, and https links there led nowhere.
+    """
     if d.portal_urls:
         return dict(d.portal_urls)
     domain = d.portal_domain or get_settings().portal_domain
+    scheme = "http" if private_host(urlsplit(f"//{domain}").hostname or "") else "https"
     # Every portal is a path of the one frontend on the server's domain.
     return {
-        "student": f"https://{domain}/student",
-        "teacher": f"https://{domain}/staff",
-        "parent": f"https://{domain}/parent",
-        "principal": f"https://{domain}/app",
+        "student": f"{scheme}://{domain}/student",
+        "teacher": f"{scheme}://{domain}/staff",
+        "parent": f"{scheme}://{domain}/parent",
+        "principal": f"{scheme}://{domain}/app",
     }
 
 

@@ -274,7 +274,7 @@ async def test_no_new_school_is_provisioned_onto_an_inactive_plan(monkeypatch):
     from app.models import Deployment
 
     db = _DB([_plan(), _plan("qa-test", "QA test plan", active=False)])
-    dep = SimpleNamespace(id=uuid.uuid4(), code="primary", status="active")
+    dep = SimpleNamespace(id=uuid.uuid4(), code="primary", status="active", kind="shared")
     plans_get = db.get
 
     async def get(model, key):

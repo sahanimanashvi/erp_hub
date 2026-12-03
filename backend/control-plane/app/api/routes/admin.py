@@ -27,7 +27,21 @@ from app.settings import get_settings
 
 router = APIRouter(prefix="/api/cp", tags=["control-plane"])
 
-_CODE = r"^[a-z0-9][a-z0-9-]{1,39}$"
+_CODE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
+
+
+def _check_code(code: str) -> str:
+    """A server's code: permanent, and used in sign-in routing, logs and URLs.
+
+    Checked here rather than as a schema pattern so a refusal reads as a
+    sentence, not as the regular expression it failed.
+    """
+    if not _CODE.fullmatch(code):
+        raise ValidationError(
+            "The code may use only lowercase letters, digits and hyphens (2 to 40 of "
+            "them, starting with a letter or digit), e.g. mumbai-2."
+        )
+    return code
 
 
 # ─── school servers ──────────────────────────────────────────────────────────
@@ -52,7 +66,7 @@ class DeploymentOut(BaseModel):
 
 
 class DeploymentIn(BaseModel):
-    code: str = Field(pattern=_CODE)
+    code: str = Field(max_length=40)  # its shape: _check_code
     name: str = Field(min_length=2, max_length=120)
     kind: str = Field(default="shared", pattern="^(shared|dedicated)$")
     region: str | None = Field(default=None, max_length=60)
@@ -95,7 +109,13 @@ def _check_url(url: str) -> str:
     host = (parsed.hostname or "").lower()
     if not host:
         raise ValidationError("The server address has no host name.")
-    if parsed.scheme == "http" and not _private_host(host):
+    try:
+        port = parsed.port  # raises on a port above 65535 or one that is not a number
+    except ValueError:
+        port = 0
+    if port is not None and not 1 <= port <= 65535:
+        raise ValidationError("The port must be a number from 1 to 65535.")
+    if parsed.scheme == "http" and not cells.private_host(host):
         raise ValidationError(
             "Use https:// for a server reached over the network: its key is sent with "
             "every call. Plain http:// is only for localhost, a private-network address "
@@ -104,21 +124,57 @@ def _check_url(url: str) -> str:
     return url.rstrip("/")
 
 
-def _private_host(host: str) -> bool:
-    if host == "localhost" or "." not in host and ":" not in host:
-        return True
+def _backend_of(url: str) -> tuple[str, int, str]:
+    """Which backend an address reaches, for spotting one registered twice.
+
+    Two registrations of one backend would each sync and count its schools,
+    and sign-in routing would offer the same server twice. Spelling is not
+    identity: case, a trailing slash, an explicit default port and every
+    loopback name (localhost, 127.x, ::1) reach the same place. A different
+    name for the same machine (its LAN address, say) cannot be told from here
+    without sending that address another server's key, which this never does.
+    """
+    p = urlparse(url)
+    host = (p.hostname or "").lower().rstrip(".")
     try:
-        ip = ipaddress.ip_address(host)
+        if host == "localhost" or ipaddress.ip_address(host).is_loopback:
+            host = "loopback"
     except ValueError:
-        return False
-    return ip.is_loopback or any(ip in net for net in _PRIVATE_NETS if ip.version == net.version)
+        pass
+    try:
+        port = p.port or (443 if p.scheme == "https" else 80)
+    except ValueError:  # an address stored before ports were checked
+        port = -1
+    return host, port, p.path.rstrip("/")
 
 
-# RFC 1918 and IPv6 unique-local: private networks proper. Not Python's wider
-# is_private, which also counts documentation and other reserved ranges.
-_PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
-))
+async def _registered_at(
+    db: AsyncSession, url: str, *, besides: uuid.UUID | None = None
+) -> Deployment | None:
+    """The server already registered at this address, other than ``besides``."""
+    at = _backend_of(url)
+    # Oldest first, so the server named is the original, not a later duplicate.
+    for d in (await db.execute(select(Deployment).order_by(Deployment.created_at))).scalars():
+        if d.id != besides and _backend_of(d.api_url) == at:
+            return d
+    return None
+
+
+async def _schools_on(db: AsyncSession, d: Deployment) -> int:
+    """Schools placed on a server, a deleted (archived) one included: it still lives there."""
+    return int(
+        await db.scalar(
+            select(func.count()).select_from(CpSchool).where(CpSchool.deployment_id == d.id)
+        )
+        or 0
+    )
+
+
+def _taken(d: Deployment) -> str:
+    return (
+        f"That address is already registered as {d.name} ({d.code}). Each backend is "
+        "added once: edit that server instead."
+    )
 
 
 async def _dep_out(db: AsyncSession, d: Deployment) -> DeploymentOut:
@@ -174,17 +230,21 @@ async def list_deployments(
 async def add_deployment(
     body: DeploymentIn, _: Principal = Depends(superadmin), db: AsyncSession = Depends(get_db)
 ) -> DeploymentCreated:
+    _check_code(body.code)
     if (
         await db.execute(select(Deployment).where(Deployment.code == body.code))
     ).scalar_one_or_none():
         raise ConflictError(f"A server called '{body.code}' already exists.")
+    api_url = _check_url(body.api_url)
+    if other := await _registered_at(db, api_url):
+        raise ConflictError(_taken(other))
     secret = crypto.new_secret()
     d = Deployment(
         code=body.code,
         name=body.name,
         kind=body.kind,
         region=body.region,
-        api_url=_check_url(body.api_url),
+        api_url=api_url,
         portal_domain=body.portal_domain,
         portal_urls=body.portal_urls or None,
         secret_hash=crypto.digest(secret),
@@ -210,7 +270,12 @@ async def test_address(
 ) -> dict:
     """Check a server address before it is saved. Changes nothing."""
     d = await _dep(db, body.deployment_id) if body.deployment_id else None
-    return await cells.probe(d, _check_url(body.api_url))
+    api_url = _check_url(body.api_url)
+    # Before anything is sent there: a backend that answers is not a new one
+    # if another server here already points at it.
+    if other := await _registered_at(db, api_url, besides=d.id if d else None):
+        return {"ok": False, "error": _taken(other)}
+    return await cells.probe(d, api_url)
 
 
 async def _dep(db: AsyncSession, deployment_id: str) -> Deployment:
@@ -248,10 +313,47 @@ async def update_deployment(
             )
     if "api_url" in data and data["api_url"]:
         data["api_url"] = _check_url(data["api_url"])
+        # Only a move is checked: the edit form sends the address back unchanged,
+        # and a duplicate registered before this check must stay editable.
+        moved = _backend_of(data["api_url"]) != _backend_of(d.api_url)
+        if moved and (other := await _registered_at(db, data["api_url"], besides=d.id)):
+            raise ConflictError(_taken(other))
+    # "Dedicated" means one school. Saying so of a server holding several made
+    # the label wrong, and kept nothing from being placed beside them.
+    if data.get("kind") == "dedicated" and d.kind != "dedicated":
+        n = await _schools_on(db, d)
+        if n > 1:
+            raise ConflictError(
+                f"{d.name} holds {n} schools; a dedicated server holds one. Keep it Shared, "
+                "or move the other schools off it first."
+            )
     for k, v in data.items():
         setattr(d, k, v)
     await db.flush()
     return await _dep_out(db, d)
+
+
+@router.delete("/deployments/{deployment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_deployment(
+    deployment_id: str, _: Principal = Depends(superadmin), db: AsyncSession = Depends(get_db)
+) -> None:
+    """Remove a server registered by mistake, or one retired and emptied.
+
+    Only an empty one: its schools' directory rows, subscriptions and payments
+    point at it, and deleting it from under them would orphan them all. Its
+    sign-in routes go with it; its AI usage history keeps the id as it is.
+    """
+    d = await _dep(db, deployment_id)
+    if d.code == get_settings().self_deployment_code:
+        raise AppError("The primary server can't be removed: it is this server.")
+    n = await _schools_on(db, d)
+    if n:
+        raise ConflictError(
+            f"{d.name} holds {n} {'school' if n == 1 else 'schools'}. Move or remove them "
+            "first; until then, set it to Disabled."
+        )
+    await db.delete(d)
+    await db.flush()
 
 
 @router.post("/deployments/{deployment_id}/rotate-key", response_model=DeploymentCreated)
@@ -819,6 +921,11 @@ async def provision(
     d = await _dep(db, body.deployment_id)
     if d.status != "active":
         raise AppError(f"Server '{d.code}' is {d.status} and takes no new schools.")
+    if d.kind == "dedicated" and await _schools_on(db, d):
+        raise ConflictError(
+            f"{d.name} is dedicated to one school and already holds it. Choose a shared "
+            "server, or add a new server for this school."
+        )
     plan = await db.get(Plan, body.plan_code)
     if plan is None:
         raise ValidationError("No such plan.")

@@ -5,6 +5,7 @@ administrator login and everything is written to the platform activity log.
 
 from __future__ import annotations
 
+import os
 import secrets
 import uuid
 
@@ -15,7 +16,7 @@ from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Principal, Role
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import text
-from sqlalchemy.exc import NoInspectionAvailable
+from sqlalchemy.exc import DBAPIError, NoInspectionAvailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import school_profile
@@ -344,12 +345,46 @@ class SchoolProvisionOut(BaseModel):
     logo_saved: bool = False
 
 
+# This server's entry in the control plane's server list: the variable the
+# control plane's own settings read (self_deployment_code).
+_SELF_CODE = os.getenv("SELF_DEPLOYMENT_CODE", "primary")
+_OWN_STATUS = text("SELECT status FROM cp_deployments WHERE code = :code")
+
+
+async def _server_takes_schools(
+    db: AsyncSession = Depends(get_tenant_db, scope="function"),
+) -> None:
+    """Refuse a new school here while the control plane has this server draining or disabled.
+
+    The console placed a school straight on this server whenever no server was
+    open, so "Draining (no new schools)" still took them, and the school then
+    sat outside the server directory until the next sync. The control plane's
+    own provisioning already checks the server it is sent to; this covers the
+    direct route. A server without the control plane has no such entry and is
+    unaffected.
+
+    A dependency of the HTTP route only: the cell API calls provision_school()
+    directly, after the control plane has made the same check.
+    """
+    try:
+        async with db.begin_nested():
+            own = (await db.execute(_OWN_STATUS, {"code": _SELF_CODE})).scalar_one_or_none()
+    except DBAPIError:  # no control plane tables on this server
+        return
+    if own in ("draining", "disabled"):
+        raise ConflictError(
+            f"This server is {own} and takes no new schools. Set it back to Active on "
+            "the Servers page, or create the school on another server."
+        )
+
+
 @router.post("/provision", response_model=SchoolProvisionOut,
              status_code=status.HTTP_201_CREATED)
 async def provision_school(
     body: SchoolProvision,
     principal: Principal = Depends(_superadmin),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
+    _open: None = Depends(_server_takes_schools),
 ) -> SchoolProvisionOut:
     """Onboard a tenant end to end, or leave nothing behind.
 

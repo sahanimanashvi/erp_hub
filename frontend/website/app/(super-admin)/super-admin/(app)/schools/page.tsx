@@ -84,6 +84,20 @@ function boardChoices(bank: LibraryBoard[] | null): BoardChoice[] {
 }
 /** The contact mobile as the API takes it: digits, 10 to 12, a + in front allowed (BUG-017). */
 const PHONE_RE = /^\+?[0-9]{10,12}$/;
+
+/**
+ * The servers a new school may be placed on: active, and not a dedicated one
+ * already holding its school. Both are refused by the control plane anyway.
+ */
+const takesSchools = (d: CpDeployment) => d.status === "active" && !(d.kind === "dedicated" && d.schools > 0);
+/**
+ * Servers are registered but none takes a school. Placing it straight on this
+ * server instead (the path for a platform with no control plane) is what let
+ * a Draining server take new schools, outside the server directory.
+ */
+const NO_OPEN_SERVER =
+  "No server is taking new schools: each one is draining, disabled or a dedicated server already in use. "
+  + "Set one to Active, or add a server, on the Servers page.";
 // A readable one-time password for the provisioned principal.
 function genPassword(): string {
   const words = ["Falcon", "Harbor", "Cedar", "Summit", "Orbit", "Willow", "Delta", "Aspen"];
@@ -1180,18 +1194,20 @@ function AddSchoolModal({
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [resetExisting, setResetExisting] = useState(false);
   // Which server the school is created on. The control plane lists them; with
-  // no control plane (or only this server) the school is created here, as it
-  // always was.
+  // no control plane (or no server registered) the school is created here, as
+  // it always was. With servers registered but none open, it is not created.
   const [servers, setServers] = useState<CpDeployment[]>([]);
   const [serverId, setServerId] = useState("");
+  const [noOpenServer, setNoOpenServer] = useState(false);
   useEffect(() => {
     let live = true;
     cp.deployments()
       .then((ds) => {
         if (!live) return;
-        const open = ds.filter((d) => d.status === "active");
+        const open = ds.filter(takesSchools);
         setServers(open);
         setServerId((open.find((d) => d.is_primary) ?? open[0])?.id ?? "");
+        setNoOpenServer(ds.length > 0 && open.length === 0);
       })
       .catch(() => undefined);
     return () => { live = false; };
@@ -1271,6 +1287,7 @@ function AddSchoolModal({
       if (pinCheck.blocks) return setError(pinCheck.text);
     }
     const board = choices.find((c) => c.key === f.board) ?? null;
+    if (noOpenServer) return setError(NO_OPEN_SERVER);
     setError("");
     setBusy(true);
     const password = genPassword();
@@ -1504,6 +1521,9 @@ function AddSchoolModal({
                 </select>
               )}
             </div>
+            {noOpenServer && (
+              <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 sm:col-span-2" role="alert">{NO_OPEN_SERVER}</p>
+            )}
             {servers.length > 1 && (
               <div>
                 <label className={lbl}>Server</label>
@@ -2039,7 +2059,8 @@ export default function SchoolsPage() {
     if (!records.some((r) => r.cells.name)) { notify('The CSV needs a "name" column. Columns: name, slug, plan, status, admin_email, admin_name, phone, city, address, server.'); return; }
     const usable = records.filter((r) => r.cells.name).length;
     // The same servers Add School offers; the primary unless a row names one.
-    const open = (servers ?? []).filter((d) => d.status === "active");
+    const open = (servers ?? []).filter(takesSchools);
+    if ((servers ?? []).length > 0 && open.length === 0) { notify(NO_OPEN_SERVER); return; }
     const home = open.find((d) => d.is_primary) ?? open[0] ?? null;
     if (!window.confirm(`Create ${usable} school(s) from "${file.name}"${home ? ` on ${open.length > 1 ? "the servers named, or " : ""}${home.name}` : ""}?`)) { notify("Import cancelled."); return; }
 

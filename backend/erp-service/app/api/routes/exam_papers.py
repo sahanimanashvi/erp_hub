@@ -13,6 +13,7 @@ the school releases them.
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, status
@@ -20,7 +21,7 @@ from skolar_common.audit import record_audit
 from skolar_common.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
 from skolar_common.rbac import Permission, Principal
 from skolar_common.teacher_scope import is_teacher, my_staff_id
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, current_principal, get_tenant_db, require
@@ -1034,16 +1035,58 @@ async def exam_performance(
     exams = list((await db.execute(
         select(Exam).where(Exam.result_status == "published").order_by(Exam.start_date.desc())
     )).scalars())
+    return await _cohort_averages(db, exams)
+
+
+async def _cohort_averages(db: AsyncSession, exams: list[Exam]) -> list[ExamPerformance]:
+    """Each exam's cohort average — the figure ``_results`` arrives at — in ONE query.
+
+    This used to build every exam's full result sheet (papers, roster, grade
+    bands, marks and a row per student per subject) only to average one column:
+    four to six queries an exam, so ~450 for a school with 90 published exams,
+    and 1.6-2.5s of the single backend worker on every principal dashboard.
+
+    The arithmetic is ``_results``'s, kept exactly: a student's percentage is
+    the marks over the maximum of the papers they sat or were absent from (an
+    absence scores nothing out of the paper's maximum; a paper not yet marked
+    counts for nothing), rounded to 2 places; a student with nothing scored has
+    no percentage and is left out. Only the exam's roster counts — its section,
+    or every section of its class — so a mark left behind by a student who has
+    since moved section is ignored here just as it is on the result sheet.
+    """
+    if not exams:
+        return []
+    sat = or_(ExamMark.marks_obtained.is_not(None), ExamMark.is_absent.is_(True))
+    on_roster = or_(
+        and_(Exam.section_id.is_not(None), Student.section_id == Exam.section_id),
+        and_(Exam.section_id.is_(None), Section.class_id == Exam.class_id),
+    )
+    per_student = (
+        select(
+            ExamPaper.exam_id,
+            func.sum(case((sat, func.coalesce(ExamMark.marks_obtained, 0)), else_=0)),
+            func.sum(case((sat, func.coalesce(ExamPaper.max_marks, 0)), else_=0)),
+            func.count().filter(sat),
+        )
+        .select_from(ExamMark)
+        .join(ExamPaper, ExamPaper.id == ExamMark.paper_id)
+        .join(Exam, Exam.id == ExamPaper.exam_id)
+        .join(Student, Student.id == ExamMark.student_id)
+        .join(Section, Section.id == Student.section_id)
+        .where(ExamPaper.exam_id.in_([e.id for e in exams]), on_roster)
+        .group_by(ExamPaper.exam_id, ExamMark.student_id)
+    )
+    pcts: dict = defaultdict(list)
+    for exam_id, total, total_max, scored in (await db.execute(per_student)).all():
+        if scored and total_max:
+            pcts[exam_id].append(round(float(total) / float(total_max) * 100, 2))
     out: list[ExamPerformance] = []
     for exam in exams:
-        rows = [r for r in await _results(db, exam) if r.percentage is not None]
-        if not rows:
-            continue
-        out.append(ExamPerformance(
-            title=exam.name,
-            avg_pct=round(sum(r.percentage or 0 for r in rows) / len(rows), 1),
-            results=len(rows),
-        ))
+        rows = pcts.get(exam.id)
+        if rows:
+            out.append(ExamPerformance(
+                title=exam.name, avg_pct=round(sum(rows) / len(rows), 1), results=len(rows),
+            ))
     return out
 
 
