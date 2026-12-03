@@ -8,12 +8,13 @@ from app.services.oauth_service import OAuthService, OAuthUserInfo
 from app.services.otp_service import OtpService
 from app.services.token_service import TokenService
 from app.settings import get_settings
-from skolar_common.exceptions import ConflictError, UnauthorizedError
+from skolar_common.exceptions import ConflictError, TooManyRequestsError, UnauthorizedError
 
 
 @pytest.fixture
 def auth_service(user_repo, refresh_repo, redis):
-    settings = get_settings()
+    # A provider is only enabled with a client id configured (else 404).
+    settings = get_settings().model_copy(update={"google_client_id": "test-google-client"})
     fake_oauth = OAuthService(
         settings,
         verifiers={
@@ -57,7 +58,8 @@ async def test_otp_lockout_after_max_attempts(redis):
     await otp.issue("user@skolar.ai")
     for _ in range(5):
         await otp.verify("user@skolar.ai", "000000")
-    with pytest.raises(UnauthorizedError):
+    # Locked: 429, not another guess.
+    with pytest.raises(TooManyRequestsError):
         await otp.verify("user@skolar.ai", "000000")
 
 

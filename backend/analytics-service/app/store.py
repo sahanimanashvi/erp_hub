@@ -11,7 +11,9 @@ MQTT consumer's callbacks run on a background thread.
 """
 from __future__ import annotations
 
+import logging
 import re
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -19,9 +21,12 @@ from sqlalchemy import DateTime, Float, Integer, String, create_engine, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
+from skolar_common.database import PLATFORM_ROLE
 from skolar_common.events import EventEnvelope, EventType
 
 from .settings import get_settings
+
+log = logging.getLogger("skolar.analytics.store")
 
 _PRESENT = {"present", "p", "late", "l"}
 
@@ -135,7 +140,8 @@ def _scoped(school_id: str | None = None, *, bypass: bool = False):
     with _Session() as s:  # type: ignore[misc]
         with s.begin():
             if bypass:
-                s.execute(text("SET LOCAL app.bypass_rls = 'on'"))
+                # Every school\'s rows: run as the platform role (BYPASSRLS).
+                s.execute(text(f"SET LOCAL ROLE {PLATFORM_ROLE}"))
             else:
                 # set_config(..., true) = local to this transaction.
                 s.execute(
@@ -168,6 +174,26 @@ def _recompute(p: StudentProfile) -> None:
     p.risk = "high" if len(flags) >= 2 else "watch" if flags else "ok"
 
 
+_STUDENT_OF_SCHOOL = text("SELECT 1 FROM students WHERE id = :st AND school_id = :sc")
+
+
+def _student_of_school(s, env: EventEnvelope) -> bool:
+    """Whether the event's student is a student of the event's school.
+
+    The consumer runs as the platform role and writes whatever the bus says
+    into that school's rows. Nothing checked the pair, so an event naming one
+    school's student under another school's id (from any publisher on the
+    broker) created a profile and history for that child in the wrong school,
+    where its at-risk list and Student 360 would show them, or folded another
+    school's marks into an existing profile.
+    """
+    try:
+        student, school = uuid.UUID(str(env.student_id)), uuid.UUID(str(env.school_id))
+    except ValueError:  # missing or not an id: no student of any school
+        return False
+    return s.execute(_STUDENT_OF_SCHOOL, {"st": student, "sc": school}).first() is not None
+
+
 def apply_event(env: EventEnvelope) -> None:
     """Fold one event into the student's materialised profile.
 
@@ -177,7 +203,15 @@ def apply_event(env: EventEnvelope) -> None:
     if not env.student_id:
         return
     with _scoped(bypass=True) as s:
+        if not _student_of_school(s, env):
+            log.warning("event %s dropped: student %s is not a student of school %s",
+                        env.id, env.student_id, env.school_id)
+            return
         p = s.get(StudentProfile, env.student_id)
+        if p is not None and str(p.school_id) != str(env.school_id):
+            log.warning("event %s dropped: profile %s belongs to another school",
+                        env.id, env.student_id)
+            return
         if p is None:
             p = StudentProfile(student_id=env.student_id, school_id=env.school_id, attendance={}, flags=[])
             s.add(p)
@@ -287,6 +321,13 @@ def record_event(env: EventEnvelope) -> None:
     from sqlalchemy.dialects.postgresql import insert
 
     with _scoped(bypass=True) as s:
+        # An event about a student is filed under that student's own school
+        # only (see _student_of_school): a mismatched pair would put a line in
+        # another school's history of that child.
+        if env.student_id and not _student_of_school(s, env):
+            log.warning("event %s not recorded: student %s is not a student of school %s",
+                        env.id, env.student_id, env.school_id)
+            return
         s.execute(
             insert(EventLog)
             .values(

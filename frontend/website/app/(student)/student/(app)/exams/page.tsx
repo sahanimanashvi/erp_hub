@@ -7,6 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { api } from "@skolar/api";
 import { Card } from "@student/components/ui";
 import { FilterTile } from "@skolar/ui";
+import { escapeHtml as esc, printDocument } from "@/lib/safe-document";
 
 /** Where an exam sits relative to today — the exam's own dates, not the marks. */
 type When = "upcoming" | "running" | "done";
@@ -60,15 +61,15 @@ function ExamDetail({ examId, published }: { examId: string; published: boolean 
   const ticketMut = useMutation({
     mutationFn: () => api.myHallTicket(examId),
     onSuccess: (t) => {
-      // Print from a plain window so the card is the only thing on the page.
-      const w = window.open("", "_blank", "width=800,height=900");
-      if (!w) {
-        setPopupBlocked(true);
-        return;
-      }
-      setPopupBlocked(false);
-      const rows = t.papers.map((p) => `<tr><td>${p.subject}</td><td>${p.paper_date ?? "—"}</td><td>${fmtTime(p.start_time)} – ${fmtTime(p.end_time)}</td><td>${p.room ?? "—"}</td><td style="text-align:right">${p.max_marks}</td></tr>`).join("");
-      w.document.write(`<html><head><title>Hall Ticket · ${t.exam}</title><style>
+      // Every value is escaped: the student's name, the exam's name, the rooms
+      // and the instructions are data, and the student's name can come from the
+      // public admission enquiry form. It used to be interpolated raw into a
+      // document.write()n same-origin window, where <img onerror=...> as a name
+      // ran in the student's session. Printed from a hidden script-less frame
+      // now (lib/safe-document), so the card is the only thing on the page and
+      // there is no pop-up for a blocker to stop.
+      const rows = t.papers.map((p) => `<tr><td>${esc(p.subject)}</td><td>${esc(p.paper_date ?? "—")}</td><td>${esc(fmtTime(p.start_time))} – ${esc(fmtTime(p.end_time))}</td><td>${esc(p.room ?? "—")}</td><td style="text-align:right">${esc(p.max_marks)}</td></tr>`).join("");
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>Hall Ticket · ${esc(t.exam)}</title><style>
         body{font-family:system-ui,sans-serif;padding:32px;color:#0f172a}
         h1{margin:0 0 4px;font-size:20px} .muted{color:#64748b;font-size:13px}
         table{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}
@@ -76,13 +77,12 @@ function ExamDetail({ examId, published }: { examId: string; published: boolean 
         th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#64748b}
         .head{display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:12px}
       </style></head><body>
-        <div class="head"><div><p class="muted">HALL TICKET</p><h1>${t.exam}</h1><p class="muted">${t.exam_type.replace(/_/g, " ")}</p></div>
-        <div style="text-align:right"><strong>${t.student_name ?? ""}</strong><p class="muted">Roll No: ${t.roll_no ?? "—"}<br/>Adm. No: ${t.admission_no ?? "—"}<br/>${t.class_name ?? ""} ${t.section ? "· Section " + t.section : ""}</p></div></div>
+        <div class="head"><div><p class="muted">HALL TICKET</p><h1>${esc(t.exam)}</h1><p class="muted">${esc(t.exam_type.replace(/_/g, " "))}</p></div>
+        <div style="text-align:right"><strong>${esc(t.student_name ?? "")}</strong><p class="muted">Roll No: ${esc(t.roll_no ?? "—")}<br/>Adm. No: ${esc(t.admission_no ?? "—")}<br/>${esc(t.class_name ?? "")} ${t.section ? "· Section " + esc(t.section) : ""}</p></div></div>
         <table><thead><tr><th>Subject</th><th>Date</th><th>Time</th><th>Room</th><th style="text-align:right">Max</th></tr></thead><tbody>${rows}</tbody></table>
-        ${t.instructions ? `<p class="muted" style="margin-top:20px;white-space:pre-wrap"><strong>Instructions</strong><br/>${t.instructions}</p>` : ""}
-      </body></html>`);
-      w.document.close();
-      w.print();
+        ${t.instructions ? `<p class="muted" style="margin-top:20px;white-space:pre-wrap"><strong>Instructions</strong><br/>${esc(t.instructions)}</p>` : ""}
+      </body></html>`;
+      setPopupBlocked(!printDocument(html));
     },
   });
 

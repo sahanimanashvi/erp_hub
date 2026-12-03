@@ -416,7 +416,7 @@ export default function StaffPage() {
       // Credential-uniqueness gate FIRST: if this email already has a login in the
       // school, provisionMemberLogin throws (409 "already exists") BEFORE any staff
       // record is created — so a duplicate is rejected outright, not silently added.
-      let login: { user_id: string; emailed: boolean; temp_password: string } | null = null;
+      let login: { user_id: string; emailed: boolean; temp_password: string | null } | null = null;
       if (wantsLogin) {
         login = await api.provisionMemberLogin({ email: v.email.trim(), full_name: v.fullName, role: mapRole(v.role) });
       }
@@ -434,7 +434,10 @@ export default function StaffPage() {
     },
     onSuccess: (res) => {
       invalidate(); setModal(null);
-      if (res.kind === "login") notify(res.emailed ? `Teacher added — credentials emailed to ${res.email} ✓` : `Teacher added — login created (temp password: ${res.tempPw})`);
+      if (res.kind === "login") notify(
+        !res.tempPw ? `Teacher added — ${res.email} already had a login; they sign in with their existing password`
+          : res.emailed ? `Teacher added — credentials emailed to ${res.email} ✓`
+          : `Teacher added — login created (temp password: ${res.tempPw})`);
       else if (res.kind === "nologin") notify("Teacher added. Only the principal can create their login.");
       else notify("Teacher added ✓");
     },

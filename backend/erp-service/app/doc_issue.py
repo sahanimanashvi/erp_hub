@@ -60,13 +60,20 @@ def series_for(doc_type: str) -> str:
 def render_parts(doc_type: str, parts: dict, context: dict, *, title: str) -> RenderPreviewOut:
     """Render header, body and footer and gather what the template got wrong.
 
-    The header and footer are rendered without escaping: they are the school's own
-    markup (a letterhead, a logo tag), authored in the template rather than coming
-    from tenant data. The body escapes, because that is where a student's name goes.
+    The template is the school's own markup and is kept as written; every value
+    substituted INTO it is data and is HTML-escaped, in all three parts. A
+    student's or guardian's name can arrive from the public admission enquiry
+    form, so a name like ``<img src=x onerror=...>`` must print as text — on
+    this certificate and on every other document that names them. (These parts
+    were rendered with ``escape=False``, which turned such a name into script in
+    the office's and the family's session.) No variable carries markup: the
+    resolver hands over names, numbers, dates and URLs, and a URL in an
+    attribute (``src="{{school.logo_url}}"``) is exactly what attribute escaping
+    is for.
     """
-    header = render(parts.get("header") or "", context, escape=False)
-    main = render(parts.get("body") or "", context, escape=False)
-    footer = render(parts.get("footer") or "", context, escape=False)
+    header = render(parts.get("header") or "", context, escape=True)
+    main = render(parts.get("body") or "", context, escape=True)
+    footer = render(parts.get("footer") or "", context, escape=True)
     html_out = document_html(
         title=title, header=header.html, body=main.html, footer=footer.html,
         watermark=parts.get("watermark") or "", styles=parts.get("styles") or "",

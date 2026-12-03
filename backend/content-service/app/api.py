@@ -7,6 +7,7 @@ caller; the bank keeps no student data.
 
 from __future__ import annotations
 
+import hmac
 import uuid
 from typing import Any, Literal
 
@@ -24,7 +25,9 @@ router = APIRouter(prefix="/api/content", tags=["content bank"])
 
 
 def _internal(x_internal_token: str | None = Header(default=None)) -> None:
-    if not x_internal_token or x_internal_token != get_settings().internal_service_token:
+    if not x_internal_token or not hmac.compare_digest(
+        x_internal_token.encode(), get_settings().internal_service_token.encode()
+    ):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Internal endpoint")
 
 

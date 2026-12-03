@@ -6,12 +6,21 @@ gateway must not route public traffic to /internal/* (it only proxies /api/*).
 
 from __future__ import annotations
 
+import hmac
+
 from fastapi import APIRouter, Depends, Header
-from pydantic import BaseModel, EmailStr
-from skolar_common.exceptions import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
+from pydantic import BaseModel, EmailStr, model_validator
+from skolar_common.exceptions import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    UnauthorizedError,
+    ValidationError,
+)
 from skolar_common.security import hash_password
 
-from app.api.deps import get_session
+from app.api.deps import get_session, get_session_factory
+from app.login_owner import assert_may_change, parse_school
 from app.repositories import UserRepository
 from app.services.email import send_temp_password_email
 from app.settings import AuthSettings, get_settings
@@ -23,7 +32,10 @@ async def verify_internal(
     x_internal_token: str | None = Header(default=None),
     settings: AuthSettings = Depends(get_settings),
 ) -> None:
-    if not x_internal_token or x_internal_token != settings.internal_service_token:
+    # Constant-time: a plain != leaks how many leading characters matched.
+    if not x_internal_token or not hmac.compare_digest(
+        x_internal_token.encode(), settings.internal_service_token.encode()
+    ):
         raise UnauthorizedError("Invalid internal token")
 
 
@@ -63,14 +75,20 @@ class InternalUserCreate(BaseModel):
     email: EmailStr
     password: str
     full_name: str | None = None
+    # The school issuing this login. It becomes the only school that may later
+    # reset or remove it (app/login_owner.py). None for a platform-issued login.
+    school_id: str | None = None
 
 
 @router.post("/users", dependencies=[Depends(verify_internal)])
 async def create_user(body: InternalUserCreate, session=Depends(get_session)) -> dict:
-    """Idempotently provision a login (used by tenancy to create School Admins).
+    """Idempotently provision a login (used by tenancy and erp).
 
-    Returns the user id; if the email already exists, returns it with existed=True.
+    Returns the user id; if the email already exists, returns it with existed=True
+    and changes nothing about it — the password is NOT reset and the login does
+    not become the caller's to manage.
     """
+    school = parse_school(body.school_id)
     repo = UserRepository(session)
     existing = await repo.get_by_email(body.email)
     if existing is not None:
@@ -80,17 +98,31 @@ async def create_user(body: InternalUserCreate, session=Depends(get_session)) ->
         hashed_password=hash_password(body.password),
         full_name=body.full_name,
         is_verified=True,
+        managed_by_school_id=school,
     )
     return {"id": str(user.id), "email": user.email, "existed": False}
 
 
 class InternalSetPassword(BaseModel):
-    email: EmailStr
+    # Which login: by id (preferred — a record's email can be edited to point
+    # at someone else) or by email.
+    user_id: str | None = None
+    email: EmailStr | None = None
     password: str
     # When true, email the (temporary) password to the user so they can sign in.
     email_credentials: bool = False
     school_name: str | None = None
     role: str | None = None
+    # On whose behalf: a school (school_id), or the platform (a super-admin
+    # route). One of the two is required; see app/login_owner.py.
+    school_id: str | None = None
+    platform: bool = False
+
+    @model_validator(mode="after")
+    def _one_target(self) -> InternalSetPassword:
+        if not self.user_id and not self.email:
+            raise ValueError("user_id or email is required")
+        return self
 
 
 @router.post("/users/set-password", dependencies=[Depends(verify_internal)])
@@ -99,14 +131,26 @@ async def set_password(
     session=Depends(get_session),
     settings: AuthSettings = Depends(get_settings),
 ) -> dict:
-    """Reset an existing login's password (used by tenancy for owner-password resets).
+    """Reset an existing login's password, if the caller may (app/login_owner.py).
 
     Optionally emails the new temporary password to the user's inbox.
     """
     repo = UserRepository(session)
-    user = await repo.get_by_email(body.email)
+    if body.user_id:
+        try:
+            user = await repo.get_by_id(body.user_id)
+        except ValueError as exc:
+            raise ValidationError("user_id is not a valid id") from exc
+        if user is not None and body.email and user.email.lower() != str(body.email).lower():
+            raise ConflictError("The login's email has changed since this record was read.")
+    else:
+        user = await repo.get_by_email(str(body.email))
     if user is None:
         raise NotFoundError("User not found")
+    await assert_may_change(
+        get_session_factory(), user,
+        school_id=parse_school(body.school_id), platform=body.platform,
+    )
     await repo.set_password(user, hash_password(body.password))
     emailed = False
     if body.email_credentials:
@@ -124,6 +168,9 @@ class InternalChangeEmail(BaseModel):
     # else's login.
     current_email: EmailStr
     new_email: EmailStr
+    # On whose behalf; see InternalSetPassword and app/login_owner.py.
+    school_id: str | None = None
+    platform: bool = False
 
 
 @router.post("/users/change-email", dependencies=[Depends(verify_internal)])
@@ -143,6 +190,10 @@ async def change_email(body: InternalChangeEmail, session=Depends(get_session)) 
         raise NotFoundError("User not found")
     if getattr(user, "is_superadmin", False):
         raise ForbiddenError("This login's email can't be changed from a school.")
+    await assert_may_change(
+        get_session_factory(), user,
+        school_id=parse_school(body.school_id), platform=body.platform,
+    )
     current = str(body.current_email).strip().lower()
     new = str(body.new_email).strip().lower()
     if (user.email or "").lower() != current:

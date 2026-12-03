@@ -17,11 +17,12 @@ class PaymentSettings(BaseServiceSettings):
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
-    # The schools (slugs or ids, comma-separated) that may use the simulated
-    # provider on a production server: the demo school(s) only. Everywhere else
-    # in production a "simulated" payment would mark a real bill paid with no
-    # money moving, so it is refused. Outside production it is always allowed.
-    simulated_payment_schools: str = ""
+    # A simulated payment marks a bill paid with no money moving. It is allowed
+    # only when this is switched on explicitly (PAYMENTS_ALLOW_SIMULATED=1) AND
+    # the server is not production. Off by default: ENVIRONMENT itself defaults
+    # to "development", so a production box that forgot to set it used to accept
+    # simulated payments for every school.
+    payments_allow_simulated: bool = False
 
 
 @lru_cache

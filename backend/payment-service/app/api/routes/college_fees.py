@@ -244,8 +244,11 @@ async def raise_semester_fees(body: BillIn, principal: Principal = Depends(_mana
 # --------------------------------------------------------------------------- dues
 
 @router.get("/dues")
-async def batch_dues(batch_id: str, _: Principal = Depends(_read), db: AsyncSession = Depends(get_tenant_db, scope="function")) -> dict:
-    """Each student's semester fees: billed, paid and still owed, semester by semester."""
+async def batch_dues(batch_id: str, _: Principal = Depends(_manage), db: AsyncSession = Depends(get_tenant_db, scope="function")) -> dict:
+    """Each student's semester fees: billed, paid and still owed, semester by semester.
+
+    Fee office only (FEE_MANAGE): this is every student in the batch, by name,
+    with what they owe. It took FEE_READ, which every parent and student holds."""
     b = await _batch(db, batch_id)
     labels = {_period(n, b.name): n for n in range(1, b.total_semesters + 1)}
     roster = await _roster(db, batch_id)

@@ -94,7 +94,7 @@ async def get_attachment(
         raise NotFoundError("Attachment not found")
     a = files[index]
     try:
-        data = await asyncio.to_thread(read_stored, str(a.get("ref") or ""))
+        data = await asyncio.to_thread(read_stored, str(a.get("ref") or ""), school_id=str(msg.school_id))
     except Exception as e:  # noqa: BLE001 - storage unreachable or the file is gone
         raise NotFoundError("This file could not be found.") from e
     return {"file_name": a.get("name") or "file", "content_type": a.get("type") or "application/octet-stream",

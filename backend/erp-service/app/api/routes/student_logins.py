@@ -28,7 +28,6 @@ import logging
 import secrets
 import uuid
 
-import httpx
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 from skolar_common.exceptions import AppError, ConflictError, NotFoundError
@@ -38,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, get_tenant_db, require
 from app.models import Student
-from app.settings import get_settings
+from app.school_logins import create_login, made_up_address, reset_password
 from app.student_access import membership_status_for
 
 log = logging.getLogger("skolar.student_logins")
@@ -79,28 +78,11 @@ class StudentLoginCreated(BaseModel):
     student_name: str
     username: str
     # Shown once, on the screen that asked for it. Nothing stores it in clear.
-    password: str
+    # None when an existing login was linked: its owner keeps their password.
+    password: str | None = None
     existed: bool = False
 
 
-def _auth_base() -> str:
-    """Where auth-service listens. One process locally, so this is ourselves."""
-    import os
-
-    return (os.getenv("AUTH_SERVICE_URL") or "http://localhost:8000").rstrip("/")
-
-
-async def _auth_post(path: str, payload: dict) -> dict:
-    token = get_settings().internal_service_token
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(
-            f"{_auth_base()}/internal{path}", json=payload,
-            headers={"X-Internal-Token": token},
-        )
-    if resp.status_code >= 400:
-        log.error("auth internal call failed (%s): %s", path, resp.text[:300])
-        raise AppError("The login service refused to create that account. Try again.")
-    return resp.json()
 
 
 def _full(s: Student) -> str:
@@ -182,23 +164,27 @@ async def create_student_login(
         email = _recorded_email(student)
         if email and await _taken_by(db, email, student):
             email = ""  # the family's address, already spoken for — make one
-    if not email:
-        # No address of their own — most pupils have none. A deterministic
-        # school-local address keeps the account provisionable now and
-        # re-pointable later, exactly as parent logins do.
-        stem = (student.admission_no or str(student.id)[:8]).lower().replace("/", "-")
+    made_up = not email
+    if made_up:
+        # No address of their own — most pupils have none. A made-up address
+        # unique to THIS school keeps the account provisionable now and
+        # re-pointable later, exactly as parent logins do (app/school_logins.py
+        # explains why it carries the school).
         # Not a .local / .invalid domain: those are reserved names and the
         # address validator in auth refuses them outright, so the login could
         # not be created at all for a pupil with no e-mail — which is most of
         # them. The platform's own domain is a real one; nobody reads the
         # mailbox, and none is needed, because this is an identifier to sign in
         # with and the password is handed over in person.
-        email = f"student.{stem}@students.skolarbot.com"
+        stem = student.admission_no or str(student.id)[:8]
+        email = made_up_address("student", stem, str(school_id))
     password = body.password or _temp_password()
 
-    created = await _auth_post("/users", {
-        "email": email, "password": password, "full_name": _full(student) or "Student",
-    })
+    created = await create_login(
+        email=email, password=password, full_name=_full(student) or "Student",
+        school_id=str(school_id), made_up=made_up,
+    )
+    email = created["email"]
     user_id = created["id"]
     student.user_id = uuid.UUID(user_id)
     profile = dict(student.profile or {})
@@ -214,9 +200,10 @@ async def create_student_login(
     ), {"sid": str(school_id), "uid": user_id, "st": membership_status_for(student.status)})
     name = _full(student)
     await db.commit()
+    existed = bool(created.get("existed"))
     return StudentLoginCreated(
         student_id=str(body.student_id), student_name=name,
-        username=email, password=password, existed=bool(created.get("existed")),
+        username=email, password=None if existed else password, existed=existed,
     )
 
 
@@ -224,7 +211,7 @@ async def create_student_login(
 async def reset_student_password(
     student_id: str,
     body: StudentPasswordSet | None = None,
-    _: Principal = Depends(_manage),
+    principal: Principal = Depends(_manage),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> StudentLoginCreated:
     student = await _student(db, student_id)
@@ -232,7 +219,12 @@ async def reset_student_password(
     if not student.user_id or not email:
         raise AppError("This student has no login yet. Create one first.")
     password = (body.password if body else None) or _temp_password()
-    await _auth_post("/users/set-password", {"email": email, "password": password})
+    # By the LINKED login's id: the recorded email is editable by the school.
+    # auth refuses a login this school did not issue, or one another school uses.
+    await reset_password(
+        user_id=str(student.user_id), email=None, password=password,
+        school_id=str(active_school_id(principal)),
+    )
     return StudentLoginCreated(
         student_id=str(student_id), student_name=_full(student),
         username=email, password=password, existed=True,

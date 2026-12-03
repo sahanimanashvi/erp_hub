@@ -9,6 +9,7 @@ isolation without trusting application ``WHERE`` clauses.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -98,6 +99,33 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     return async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 
+# The database role that sees every school's rows (BYPASSRLS, NOLOGIN). The app
+# role is a member and switches to it for one transaction at a time; created by
+# tenancy-service migration 0012_rls_platform_role.
+#
+# It replaces the ``app.bypass_rls`` setting. Every tenant policy used to read
+# ``school_id = <current school> OR app.bypass_rls = 'on'``; Postgres cannot use
+# an index for that OR, so each query filtered only by row-level security read
+# every school's rows to keep one school's. The policies are now just
+# ``school_id = <current school>`` (index-friendly), and cross-school work runs
+# as this role instead.
+PLATFORM_ROLE = os.getenv("DB_PLATFORM_ROLE", "skolar_platform")
+if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", PLATFORM_ROLE):
+    raise RuntimeError("DB_PLATFORM_ROLE must be a plain lowercase role name")
+
+
+async def enter_platform_scope(session: AsyncSession) -> None:
+    """For the rest of the current transaction, see every school's rows.
+
+    ``SET LOCAL ROLE`` ends with the transaction, like the tenant settings, so a
+    pooled connection never carries it to the next request. Use only for work
+    that is cross-school by design (the super admin, webhooks with no school
+    context, schedulers, deliberate cross-service purges) and keep every
+    statement after it explicitly scoped.
+    """
+    await session.execute(text(f"SET LOCAL ROLE {PLATFORM_ROLE}"))
+
+
 @asynccontextmanager
 async def tenant_session(
     session_factory: async_sessionmaker[AsyncSession],
@@ -108,13 +136,13 @@ async def tenant_session(
 ) -> AsyncIterator[AsyncSession]:
     """Yield a session in a transaction with the RLS context variables set.
 
-    The ``tenant_rls_policy`` allows a row when ANY holds:
-      - ``school_id`` matches ``app.current_school_id`` (acting inside a school), or
-      - ``user_id`` matches ``app.current_user_id`` (your own rows, any school), or
-      - ``app.bypass_rls = 'on'`` (superadmin / cross-tenant ops).
+    A tenant policy allows a row when ``school_id`` matches
+    ``app.current_school_id`` (a few tables also show a user their own rows by
+    ``app.current_user_id``). ``bypass_rls`` runs the transaction as
+    ``PLATFORM_ROLE``, which row-level security does not apply to.
 
-    ``SET LOCAL`` scopes each var to THIS transaction only, so nothing leaks to
-    the pooled connection's next user.
+    ``SET LOCAL`` / ``set_config(..., true)`` scope everything to THIS
+    transaction only, so nothing leaks to the pooled connection's next user.
     """
     # NOTE: Postgres `SET LOCAL` does NOT accept bind parameters, but the
     # set_config(name, value, is_local=true) function does — same transaction
@@ -131,7 +159,5 @@ async def tenant_session(
                 {"v": str(user_id)},
             )
         if bypass_rls:
-            await session.execute(
-                text("SELECT set_config('app.bypass_rls', 'on', true)")
-            )
+            await enter_platform_scope(session)
         yield session

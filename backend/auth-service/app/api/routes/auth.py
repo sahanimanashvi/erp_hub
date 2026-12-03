@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import text
+from skolar_common.database import enter_platform_scope
 from skolar_common.exceptions import NotFoundError, UnauthorizedError
 from skolar_common.ratelimit import FailureLimiter, RateLimiter
 from skolar_common.rbac import Principal
@@ -97,17 +98,32 @@ def _pair(access: str, refresh: str, settings: AuthSettings) -> TokenPair:
     )
 
 
+def _require_self_signup(settings: AuthSettings = Depends(get_settings)) -> None:
+    """Self-registration is off unless ALLOW_SELF_SIGNUP=1.
+
+    No client calls it, and it verifies no email: anyone could register a
+    future principal's address first, and school provisioning then reuses that
+    existing login — handing the school to whoever registered it. Accounts are
+    created by provisioning instead. Checked before the rate limiter, so a
+    switched-off route is simply not there.
+    """
+    if not settings.allow_self_signup:
+        raise NotFoundError("Not Found")
+
+
 @router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED,
-             dependencies=[Depends(_register_limit)])
+             dependencies=[Depends(_require_self_signup), Depends(_register_limit)])
 async def register(
     body: RegisterRequest,
+    request: Request,
     response: Response,
     svc: AuthService = Depends(get_auth_service),
     settings: AuthSettings = Depends(get_settings),
 ) -> TokenPair:
     user = await svc.register(email=body.email, password=body.password, full_name=body.full_name)
     access, refresh = await svc.issue_pair(user)
-    set_auth_cookies(response, access=access, refresh=refresh, settings=settings)
+    set_auth_cookies(response, access=access, refresh=refresh, settings=settings,
+                     request=request)
     return _pair(access, refresh, settings)
 
 
@@ -144,7 +160,8 @@ async def login(
         session, action="auth.login", email=user.email, user_id=str(user.id),
         request=request, detail={"superadmin": bool(user.is_superadmin)},
     )
-    set_auth_cookies(response, access=access, refresh=refresh, settings=settings)
+    set_auth_cookies(response, access=access, refresh=refresh, settings=settings,
+                     request=request)
     return _pair(access, refresh, settings)
 
 
@@ -199,14 +216,15 @@ async def login_by_id(
         session, action="auth.login", email=user.email, user_id=str(user.id),
         request=request, detail={"method": "school_id"},
     )
-    set_auth_cookies(response, access=access, refresh=refresh, settings=settings)
+    set_auth_cookies(response, access=access, refresh=refresh, settings=settings,
+                     request=request)
     return _pair(access, refresh, settings)
 
 
 async def _resolve_by_id(body: LoginByIdRequest, session, svc: AuthService,
                          generic: UnauthorizedError):
     """The school ID's account, with its password checked — or `generic`."""
-    await session.execute(text("SELECT set_config('app.bypass_rls', 'on', true)"))
+    await enter_platform_scope(session)
     rows = (
         await session.execute(
             _RESOLVE_SQL,
@@ -244,7 +262,8 @@ async def refresh(
     if not token:
         raise UnauthorizedError("Missing refresh token")
     access, new_refresh = await svc.tokens.rotate(token)
-    set_auth_cookies(response, access=access, refresh=new_refresh, settings=settings)
+    set_auth_cookies(response, access=access, refresh=new_refresh, settings=settings,
+                     request=request)
     return _pair(access, new_refresh, settings)
 
 

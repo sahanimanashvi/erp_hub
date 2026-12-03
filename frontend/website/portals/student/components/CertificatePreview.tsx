@@ -13,6 +13,7 @@ import { Download, FileText, Loader2, Printer, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useModalA11y } from "@skolar/ui";
 import { api, type Certificate, type CertType } from "@skolar/api";
+import { DOCUMENT_SANDBOX, inertDocumentHtml, printDocument } from "@/lib/safe-document";
 
 /** The rendered certificate for the logged-in student. */
 export function useCertificateCopy(certId: string) {
@@ -38,27 +39,20 @@ export const CERT_TYPE_LABEL: Record<CertType, string> = {
 };
 
 /**
- * Open the certificate in a print window, sized A4, and raise the print dialog —
- * where "Save as PDF" is the destination.
+ * Raise the print dialog for the certificate alone — where "Save as PDF" is the
+ * destination. The page carries its own @page size and margins from the template.
  *
  * Exported so the row action and the preview's own button run the same code:
  * the certificate a student downloads from the table is byte-identical to the
  * one they see after opening it.
  *
- * Returns false when the browser blocked the pop-up, so the caller can say so
- * rather than leaving the click looking like it did nothing.
+ * Printed from a hidden, script-less frame (lib/safe-document) rather than
+ * written into a same-origin pop-up: the HTML is the server's and has names in
+ * it, and a pop-up shared this session's storage. No pop-up also means no
+ * pop-up blocker; false is returned only if there is no page to print from.
  */
 export function printCertificate(html: string): boolean {
-  const w = window.open("", "_blank", "width=840,height=1100");
-  if (!w) return false;
-  // A whole page: it carries its own @page size and margins from the template.
-  w.document.write(html);
-  w.document.close();
-  w.focus();
-  // The window needs a tick to lay the document out; printing immediately can
-  // capture a blank page.
-  setTimeout(() => w.print(), 350);
-  return true;
+  return printDocument(html);
 }
 
 export function CertificatePreview({ cert, onClose }: { cert: Certificate; schoolName?: string; onClose: () => void }) {
@@ -114,7 +108,8 @@ export function CertificatePreview({ cert, onClose }: { cert: Certificate; schoo
             ) : copyQ.isError ? (
               <p className="py-16 text-center text-sm text-red-600">{copyQ.error instanceof Error ? copyQ.error.message : "Couldn’t load this certificate."}</p>
             ) : (
-              <iframe title={CERT_TYPE_LABEL[cert.cert_type]} srcDoc={html} className="mx-auto h-[65vh] w-full rounded-lg bg-white shadow-sm" />
+              // Sandboxed with nothing allowed: no script in it can run here.
+              <iframe title={CERT_TYPE_LABEL[cert.cert_type]} sandbox={DOCUMENT_SANDBOX} srcDoc={inertDocumentHtml(html)} className="mx-auto h-[65vh] w-full rounded-lg bg-white shadow-sm" />
             )}
           </div>
           {copyQ.data?.revoked && (
@@ -194,7 +189,7 @@ export function CertificateDownloadModal({
               Calling this a plain download would promise a file that never
               lands in the Downloads folder on its own. */}
           <p className="mt-3 text-xs leading-relaxed text-slate-500">
-            The certificate opens in a new window and your print dialog appears —
+            Your print dialog opens with the certificate in it —
             choose <span className="font-semibold text-slate-600">Save as PDF</span> as the
             destination to keep a copy.
           </p>

@@ -573,9 +573,14 @@ def _media_out(row: SiteMedia) -> SiteMediaOut:
         #
         # Root-relative on purpose: both the portal and the school-site app
         # proxy /api to the gateway, so one form works from either origin.
+        #
+        # A disk/s3 reference (/api/files/...) is served only to signed-in
+        # members of the school, which a visitor to the public website is not,
+        # so it goes through /raw as well. Only a legacy absolute URL (a public
+        # bucket object from before refs were routed) is handed out as it is.
         url=(
             row.storage_key
-            if storage.looks_like_url(row.storage_key)
+            if row.storage_key.startswith(("http://", "https://"))
             else f"/api/erp/site/media/{row.id}/raw"
         ),
     )
@@ -632,6 +637,7 @@ async def upload_media(
         storage.store_upload,
         raw_b64=raw_b64, filename=body.filename,
         content_type=content_type, key_prefix="site",
+        school_id=school_id, max_bytes=MAX_MEDIA_BYTES,
     )
 
     # The same photograph twice is one photograph. A site import walks an old
@@ -671,26 +677,41 @@ async def media_bytes(
     id is a UUID, so this is not a way to enumerate a school's library, and only
     someone who can already edit the site can put anything into it.
 
-    Only reached in local-storage mode; with a bucket configured the stored ref
-    is already a URL and nothing routes here.
+    Inline (local mode) bytes are decoded from the row; a disk/s3 reference is
+    read through storage, and only if its key belongs to the row's own school.
+    A legacy absolute URL is already public and is not proxied.
+
+    It is served on the app's own origin, so it must never be a document that
+    can run script there: an SVG is an image inside an ``<img>`` but a page with
+    ``<script>`` when opened directly. ``nosniff`` keeps every file the type the
+    row says, and an SVG carries a sandboxing CSP (no script, opaque origin).
     """
     row = (await db.execute(
         select(SiteMedia).where(SiteMedia.id == media_id)
     )).scalar_one_or_none()
-    if row is None or storage.looks_like_url(row.storage_key):
+    if row is None or row.storage_key.startswith(("http://", "https://")):
         raise NotFoundError("No such image")
-    try:
-        raw = base64.b64decode(row.storage_key, validate=False)
-    except (binascii.Error, ValueError) as exc:
-        raise NotFoundError("That image could not be read") from exc
+    if storage.looks_like_url(row.storage_key):
+        try:
+            raw = await asyncio.to_thread(
+                storage.read_stored, row.storage_key, school_id=str(row.school_id)
+            )
+        except (OSError, ValueError) as exc:
+            raise NotFoundError("That image could not be read") from exc
+    else:
+        try:
+            raw = base64.b64decode(row.storage_key, validate=False)
+        except (binascii.Error, ValueError) as exc:
+            raise NotFoundError("That image could not be read") from exc
+    media_type = row.content_type or "application/octet-stream"
     return Response(
         content=raw,
-        media_type=row.content_type or "application/octet-stream",
+        media_type=media_type,
         headers={
             # Immutable: the row's bytes never change — a re-upload makes a new
             # row with a new id — so this can be cached hard by anything.
             "cache-control": "public, max-age=31536000, immutable",
-            "content-disposition": "inline",
+            **storage.serving_headers(media_type),
         },
     )
 

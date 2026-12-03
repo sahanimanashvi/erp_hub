@@ -158,7 +158,7 @@ def wired(monkeypatch):
         def __init__(self, _settings):
             pass
 
-        async def create_user(self, *, email, password, full_name):
+        async def create_user(self, *, email, password, full_name, school_id=None):
             state["users"].append(email)
             return {"id": str(uuid.uuid4()), "existed": False}
 

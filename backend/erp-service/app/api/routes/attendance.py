@@ -397,6 +397,37 @@ async def mark_bulk(
     return MessageOut(message=f"Marked {len(rows)} records")
 
 
+async def _assert_may_clear(db: AsyncSession, principal: Principal, rows) -> None:
+    """Withdrawing marks is held to the rule marking them is (``mark_bulk``):
+    a teacher's student marks are for sections they are class teacher of.
+
+    Both delete routes used to check only the permission, so any teacher could
+    clear any class's register, one record by id or a whole day at a time.
+    The principal and office staff are not narrowed, as for marking. A record
+    filed without a section counts against the pupil's own section.
+    """
+    students = [r for r in rows if str(r.person_type) == "student"]
+    if not students:
+        return
+    own = await my_class_teacher_section_ids(principal, db)
+    if own is None:
+        return
+    unfiled = {r.person_id for r in students if r.section_id is None}
+    theirs: dict[str, object] = {}
+    if unfiled:
+        theirs = {
+            str(i): sec for i, sec in (await db.execute(
+                select(Student.id, Student.section_id).where(Student.id.in_(unfiled))
+            )).all()
+        }
+    for r in students:
+        sec = r.section_id if r.section_id is not None else theirs.get(str(r.person_id))
+        if sec is None or str(sec) not in own:
+            raise ForbiddenError(
+                "Only the class teacher can clear a class's daily attendance."
+            )
+
+
 @router.delete("/{record_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_record(
     record_id: uuid.UUID,
@@ -417,6 +448,7 @@ async def delete_record(
     if row is None:
         # Already gone. DELETE is idempotent — the caller's goal is met.
         return None
+    await _assert_may_clear(db, principal, [row])
     await db.delete(row)
     await db.commit()
     return None
@@ -444,6 +476,9 @@ async def delete_day(
     if section_id is not None:
         stmt = stmt.where(AttendanceRecord.section_id == section_id)
     rows = list((await db.execute(stmt)).scalars())
+    # All or nothing: a teacher clearing a day that also holds another class's
+    # register is refused, rather than clearing only some of it.
+    await _assert_may_clear(db, principal, rows)
     for row in rows:
         await db.delete(row)
     await db.commit()

@@ -67,7 +67,9 @@ def _plan(row, new, db):
 
 def test_sheet_r5_045_a_changed_email_plans_the_login_move_lowercased() -> None:
     move = _plan(_row(), "  New.Teacher@School.in ", _Db("old.teacher@school.in"))
-    assert move == sle.LoginMove(user_id=str(UID), current="old.teacher@school.in", new="new.teacher@school.in")
+    assert move == sle.LoginMove(
+        user_id=str(UID), current="old.teacher@school.in", new="new.teacher@school.in", school_id=SCHOOL,
+    )
 
 
 def test_sheet_r5_045_an_address_another_login_holds_is_refused() -> None:
@@ -91,7 +93,7 @@ def test_the_same_address_in_another_case_is_no_move() -> None:
 
 def test_the_record_shows_the_new_login() -> None:
     row = _row(profile={"loginEmail": "old.teacher@school.in", "username": "old.teacher@school.in", "role": "Teacher"})
-    sle.apply_login_move(row, sle.LoginMove(str(UID), "old.teacher@school.in", "new.teacher@school.in"))
+    sle.apply_login_move(row, sle.LoginMove(str(UID), "old.teacher@school.in", "new.teacher@school.in", SCHOOL))
     assert row.email == "new.teacher@school.in"
     assert row.profile == {"loginEmail": "new.teacher@school.in", "username": "new.teacher@school.in", "role": "Teacher"}
 
@@ -120,9 +122,13 @@ class _Client:
 def test_the_move_goes_through_the_internal_auth_route(monkeypatch) -> None:
     monkeypatch.setattr(sle.httpx, "AsyncClient", _Client)
     _Client.status, _Client.body = 200, {"changed": True}
-    asyncio.run(sle.move_login_email(sle.LoginMove(str(UID), "a@school.in", "b@school.in")))
+    asyncio.run(sle.move_login_email(sle.LoginMove(str(UID), "a@school.in", "b@school.in", SCHOOL)))
     assert _Client.sent["url"].endswith("/internal/users/change-email")
-    assert _Client.sent["json"] == {"user_id": str(UID), "current_email": "a@school.in", "new_email": "b@school.in"}
+    assert _Client.sent["json"] == {
+        "user_id": str(UID), "current_email": "a@school.in", "new_email": "b@school.in",
+        # auth refuses a move that does not name the school asking.
+        "school_id": SCHOOL,
+    }
     assert "X-Internal-Token" in _Client.sent["headers"]
 
 
@@ -130,10 +136,21 @@ def test_a_refusal_from_auth_is_the_edit_failing(monkeypatch) -> None:
     monkeypatch.setattr(sle.httpx, "AsyncClient", _Client)
     _Client.status, _Client.body = 409, {"error": {"code": "conflict", "message": "b@school.in already belongs to another login."}}
     with pytest.raises(ConflictError, match="another login"):
-        asyncio.run(sle.move_login_email(sle.LoginMove(str(UID), "a@school.in", "b@school.in")))
+        asyncio.run(sle.move_login_email(sle.LoginMove(str(UID), "a@school.in", "b@school.in", SCHOOL)))
     _Client.status, _Client.body = 500, {}
     with pytest.raises(AppError, match="nothing was saved"):
-        asyncio.run(sle.move_login_email(sle.LoginMove(str(UID), "a@school.in", "b@school.in")))
+        asyncio.run(sle.move_login_email(sle.LoginMove(str(UID), "a@school.in", "b@school.in", SCHOOL)))
+
+
+def test_a_login_this_school_does_not_own_is_refused_as_forbidden(monkeypatch) -> None:
+    """auth answers 403 when the login was issued by another school or is shared
+    with one: the edit fails with that reason instead of moving someone else's login."""
+    from skolar_common.exceptions import ForbiddenError
+
+    monkeypatch.setattr(sle.httpx, "AsyncClient", _Client)
+    _Client.status, _Client.body = 403, {"error": {"code": "forbidden", "message": "This login is also used at another school."}}
+    with pytest.raises(ForbiddenError, match="another school"):
+        asyncio.run(sle.move_login_email(sle.LoginMove(str(UID), "a@school.in", "b@school.in", SCHOOL)))
 
 
 def test_sheet_r5_045_update_staff_moves_the_login() -> None:

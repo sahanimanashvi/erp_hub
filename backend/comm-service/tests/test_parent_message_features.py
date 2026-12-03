@@ -65,7 +65,9 @@ def test_edit_window_and_ownership():
 def test_what_a_message_may_carry():
     with pytest.raises(ValidationError):
         MessageCreate(body="  ")
-    MessageCreate(body="", attachments=[AttachmentIn(file_name="a.png", content_type="image/png", data_b64="QUJD")])
+    # A real PNG header: an attachment must be the type it says it is.
+    png = "iVBORw0KGgoAAAANSUhEUg=="
+    MessageCreate(body="", attachments=[AttachmentIn(file_name="a.png", content_type="image/png", data_b64=png)])
     with pytest.raises(ValidationError):
         AttachmentIn(file_name="a.exe", content_type="application/x-msdownload", data_b64="QUJD")
     with pytest.raises(ValidationError):

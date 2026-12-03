@@ -37,7 +37,7 @@ from skolar_common.database import tenant_session
 from skolar_common.logging import get_logger
 from skolar_common.mailer import Attachment, SmtpConfig, send_email
 from skolar_common.security import create_token
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import ReportJob, ScheduledReport
@@ -105,6 +105,37 @@ def mint_token(settings: AnalyticsSettings, row: ScheduledReport) -> str:
     )
 
 
+async def creator_refusal(db: AsyncSession, row: ScheduledReport) -> str | None:
+    """Why this schedule may no longer run as its creator, or None.
+
+    The token is minted from the role saved when the schedule was made. Without
+    this check a principal who left the school (or was moved to a lesser role),
+    or a super admin who no longer is one, went on receiving that school's — or
+    every school's — data by email for as long as the schedule existed. Checked
+    against the login and its CURRENT membership on every run.
+    """
+    login = (await db.execute(
+        text("SELECT is_active, is_superadmin FROM users WHERE id = :u"), {"u": row.created_by},
+    )).first()
+    if login is None or not login.is_active:
+        return "The person who set up this schedule no longer has an active login."
+    if row.school_id is None:
+        if not login.is_superadmin:
+            return "The person who set up this platform schedule is no longer a platform admin."
+        return None
+    held = (await db.execute(
+        text(
+            "SELECT 1 FROM memberships WHERE user_id = :u AND school_id = :s "
+            "AND status = 'active' AND (CAST(:r AS text) IS NULL OR role = :r) LIMIT 1"
+        ),
+        {"u": row.created_by, "s": row.school_id, "r": row.created_by_role},
+    )).first()
+    if held is None:
+        return ("The person who set up this schedule no longer holds that role in this "
+                "school, so it was paused. Someone with access can set it up again.")
+    return None
+
+
 async def due_schedules(db: AsyncSession, *, now: datetime) -> list[ScheduledReport]:
     res = await db.execute(
         select(ScheduledReport)
@@ -152,6 +183,20 @@ async def run_one(
         row.status = "invalid"
         row.last_run_at, row.last_status = now, "failed"
         row.last_error = f"Unknown report '{row.report_key}' — it is no longer in the catalog."
+        return "failed"
+
+    refusal = await creator_refusal(db, row)
+    if refusal is not None:
+        # Paused, not failed: nothing is generated or sent as someone who no
+        # longer has the access the schedule was created with.
+        row.status = "paused"
+        row.last_run_at, row.last_status, row.last_error = now, "failed", refusal
+        await AuditRepository(db).record(
+            actor_user_id=row.created_by, actor_role=row.created_by_role or "scheduler",
+            action="report.schedule_paused", report_key=row.report_key, school_id=row.school_id,
+            platform_scope=row.platform_scope,
+            metadata={"schedule": str(row.id), "reason": refusal}, ip_address=None,
+        )
         return "failed"
 
     token = mint_token(settings, row)

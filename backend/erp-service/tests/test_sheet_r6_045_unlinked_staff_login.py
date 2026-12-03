@@ -73,7 +73,7 @@ def _plan(row, new, db):
 def test_sheet_r6_045_an_unlinked_record_moves_the_login_at_its_address() -> None:
     db = _Db([UID])
     move = _plan(_unlinked(), "New.Teacher@School.in", db)
-    assert move == sle.LoginMove(user_id=UID, current=OLD, new="new.teacher@school.in")
+    assert move == sle.LoginMove(user_id=UID, current=OLD, new="new.teacher@school.in", school_id=SCHOOL)
     # Looked up by the record's own addresses, in this school only.
     assert db.address_params == {"e": [OLD], "s": SCHOOL}
 

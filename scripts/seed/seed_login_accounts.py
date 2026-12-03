@@ -8,10 +8,28 @@ row does not exist, the portal returns 401 at "Signing in…". The super-admin
 portal in particular expects superadmin@skolarbot.com, which no other script
 seeds — so a fresh database can sign into every portal except that one.
 
-This creates (or repairs) all six accounts, their passwords, the super-admin
-flag, and the school membership each scoped portal needs. Idempotent: keyed on
-users.email / the (user_id, school_id, role) membership, so re-running updates
-rather than duplicates.
+This creates the accounts that are missing and the school membership each
+scoped portal needs. Idempotent: keyed on users.email / the (user_id,
+school_id, role) membership, so re-running updates rather than duplicates.
+
+What it will NOT do any more (deploy.sh runs this on every production deploy):
+
+* Touch an existing platform admin. It used to reset superadmin@skolarbot.com
+  to the published demo password on every deploy, and the super-admin portal
+  does not advertise that password — so production's most powerful login was
+  re-opened with a known password each time. An existing super-admin is now
+  left exactly as it is.
+* Promote anyone. ``is_superadmin`` was copied onto whatever login held the
+  address, so a person who registered superadmin@skolarbot.com first became a
+  platform admin at the next deploy. An existing login that is not already a
+  platform admin is never made one; the run says so and moves on.
+* Create a platform admin with a known password in production
+  (ENVIRONMENT=production, from the environment or backend/.env). There it is
+  created only from SEED_SUPERADMIN_PASSWORD (12+ characters), else skipped.
+* Reset a login some real school uses. The demo school's own logins are
+  advertised on the portals' sign-in pages, so they are still put back to
+  their demo password (a visitor may have changed it) — but only while the
+  login belongs to the demo school alone and is not a platform admin.
 
     DATABASE_URL=postgresql://… ./scripts/seed/seed_login_accounts.py
 
@@ -22,6 +40,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 import psycopg
 from skolar_common.security import hash_password
@@ -49,6 +68,88 @@ ACCOUNTS = [
     ("rohit.menon@greenvalley.edu", "Maple@9042",  "Rohit Menon",          False, "teacher"),
 ]
 
+
+
+def _environment() -> str:
+    """ENVIRONMENT as the app sees it: the process environment, else backend/.env
+    (deploy.sh passes only the database URL, and the app reads that file)."""
+    value = os.environ.get("ENVIRONMENT")
+    if not value:
+        env_file = Path(__file__).resolve().parents[2] / "backend" / ".env"
+        try:
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                key, _, val = line.partition("=")
+                if key.strip() == "ENVIRONMENT":
+                    value = val.strip().strip("'\"")
+        except OSError:
+            value = ""
+    return (value or "development").lower()
+
+
+def _has_column(cur, table: str, column: str) -> bool:
+    cur.execute(
+        "SELECT 1 FROM information_schema.columns WHERE table_name = %s AND column_name = %s",
+        (table, column),
+    )
+    return cur.fetchone() is not None
+
+
+def _ensure_login(cur, *, email, password, full_name, is_super, school_id, production, owner_col):
+    """The login for one seeded account: (user_id, what was done) or (None, why not)."""
+    cur.execute("SELECT id, is_superadmin FROM users WHERE lower(email) = %s", (email,))
+    found = cur.fetchone()
+
+    if found is None:
+        if is_super and production:
+            password = os.environ.get("SEED_SUPERADMIN_PASSWORD") or ""
+            if len(password) < 12:
+                return None, ("skipped: no platform admin is created in production without "
+                              "SEED_SUPERADMIN_PASSWORD (12+ characters)")
+        owner = None if is_super else school_id
+        cols = ("email, hashed_password, full_name, is_active, is_verified, is_superadmin, "
+                "auth_provider")
+        vals = "%s, %s, %s, true, true, %s, 'local'"
+        args = [email, hash_password(password), full_name, is_super]
+        if owner_col:
+            cols += ", managed_by_school_id"
+            vals += ", %s"
+            args.append(owner)
+        cur.execute(
+            f"INSERT INTO users ({cols}) VALUES ({vals}) "
+            "ON CONFLICT (email) DO NOTHING RETURNING id",
+            args,
+        )
+        row = cur.fetchone()
+        if row is None:  # made between the look-up and the insert: treat as existing
+            return _ensure_login(cur, email=email, password=password, full_name=full_name,
+                                 is_super=is_super, school_id=school_id,
+                                 production=production, owner_col=owner_col)
+        return row[0], "created"
+
+    user_id, was_super = found
+    if is_super:
+        if not was_super:
+            return None, ("skipped: this address belongs to a login that is not a "
+                          "platform admin; not promoted")
+        return user_id, "exists, left as it is"
+    if was_super:
+        return None, "skipped: this address is a platform admin; not changed"
+
+    # A demo-school login: put its advertised password back, but only while
+    # the demo school is the only one using it.
+    cur.execute(
+        "SELECT count(*) FROM memberships WHERE user_id = %s AND school_id <> %s",
+        (user_id, school_id),
+    )
+    if cur.fetchone()[0]:
+        # Someone else's login at that address: not reset, and not given a
+        # seat in the demo school either.
+        return None, "skipped: this address is used by another school; left as it is"
+    cur.execute(
+        "UPDATE users SET hashed_password = %s, is_active = true, is_verified = true WHERE id = %s",
+        (hash_password(password), user_id),
+    )
+    return user_id, "demo password restored"
 
 
 def _link_student(cur, school_id, user_id) -> str | None:
@@ -110,25 +211,17 @@ def main() -> int:
             )
             school_id = cur.fetchone()[0]
 
+            production = _environment() == "production"
+            owner_col = _has_column(cur, "users", "managed_by_school_id")
             for email, password, full_name, is_super, role in ACCOUNTS:
-                cur.execute(
-                    """
-                    INSERT INTO users
-                        (email, hashed_password, full_name, is_active, is_verified,
-                         is_superadmin, auth_provider)
-                    VALUES (%s, %s, %s, true, true, %s, 'local')
-                    ON CONFLICT (email) DO UPDATE
-                        -- full_name is left alone: a linked login shows the name of the
-                        -- staff member, pupil or parent it belongs to (history/s90_finish.py).
-                        SET hashed_password = EXCLUDED.hashed_password,
-                            is_active       = true,
-                            is_verified     = true,
-                            is_superadmin   = EXCLUDED.is_superadmin
-                    RETURNING id
-                    """,
-                    (email.lower(), hash_password(password), full_name, is_super),
+                user_id, note = _ensure_login(
+                    cur, email=email.lower(), password=password, full_name=full_name,
+                    is_super=is_super, school_id=school_id, production=production,
+                    owner_col=owner_col,
                 )
-                user_id = cur.fetchone()[0]
+                if user_id is None:
+                    print(f"  - {email:<30} {note}")
+                    continue
 
                 if role is not None:
                     cur.execute(
@@ -158,7 +251,7 @@ def main() -> int:
 
                 tag = "superadmin" if is_super else (role or "—")
                 extra = f" → {linked}" if linked else ""
-                print(f"  ✓ {email:<30} [{tag}]{extra}")
+                print(f"  ✓ {email:<30} [{tag}] {note}{extra}")
 
         conn.commit()
 

@@ -23,6 +23,14 @@ API directly and the browser only has to reload what it is showing.
 The stream is opened with ``fetch`` on the browser side, not ``EventSource``:
 EventSource cannot carry an Authorization header, and this stream can drive
 every page of a school's website.
+
+**Who may use it.** Every route here is the school's principal's (or the
+platform super admin's) only. Each session is a Claude CLI subprocess that
+writes the school's website with the caller's token; it used to be open to any
+signed-in user — a student could start subprocesses, and point the importer at
+URLs. A session is also tied to the school it was opened in, a user can hold
+only a few at once, and the address the tools call back on is this server's own
+socket, never a Host header the caller wrote.
 """
 
 from __future__ import annotations
@@ -30,12 +38,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from skolar_common.exceptions import NotFoundError
-from skolar_common.rbac import Principal
+from skolar_common.exceptions import ForbiddenError, NotFoundError, TooManyRequestsError
+from skolar_common.rbac import Principal, Role
 
 from app import site_agent, site_import
 from app.site_api import SiteApi
@@ -49,6 +58,20 @@ _settings = get_settings()
 # Long enough that a quiet stream is not mistaken for a dead one by any proxy in
 # the path, short enough that the browser notices a real disconnection.
 KEEPALIVE_SECONDS = 15
+
+#: Who may drive the website assistant: it rewrites the school's public website
+#: and runs a subprocess per session, so it is the head of the school's tool.
+EDITOR_ROLES = frozenset({Role.PRINCIPAL, Role.SUPERADMIN})
+#: Editor tabs one person may hold open at once. Each is a subprocess.
+MAX_SESSIONS_PER_USER = 3
+
+
+async def site_editor(principal: Principal = Depends(current_principal)) -> Principal:
+    """The school's principal (or the super admin, inside a school), and nobody else."""
+    if principal.role not in EDITOR_ROLES:
+        raise ForbiddenError("Only the school's principal can use the website assistant.")
+    active_school_id(principal)  # a school must be selected: the site is a school's
+    return principal
 
 
 class OpenIn(BaseModel):
@@ -116,7 +139,12 @@ class BriefIn(BaseModel):
 
 
 def _self_url(request: Request) -> str:
-    """This server's own address, as something else could actually reach it.
+    """This server's own address, for the assistant's tools to call back on.
+
+    Configured (``SITE_AGENT_SELF_URL``) or the socket the request arrived on —
+    never the request's ``Host`` header. The tools send the principal's token to
+    this address, so taking it from a header the caller writes let a caller
+    point those requests (token and all) at any host the server can reach.
 
     ``request.base_url`` reports the scheme uvicorn saw, and behind nginx that
     is always ``http`` — TLS was terminated at the proxy. The tools then called
@@ -135,10 +163,22 @@ def _self_url(request: Request) -> str:
     tools spoke TLS to a plain-http port — "[SSL: RECORD_LAYER_FAILURE]" on every
     call (WEBS-038). So a loopback request calls back on the socket it arrived
     on, over http, with no proxy in between.
+
+    The same is now true of every request: the socket the server accepted it on
+    is an address this server listens on, over plain http, whatever proxy
+    terminated TLS in front of it. Only a server with no socket address (a unix
+    socket) falls back to the request's own base URL, and a deployment like that
+    should set ``SITE_AGENT_SELF_URL``.
     """
+    configured = (os.getenv("SITE_AGENT_SELF_URL") or "").strip().rstrip("/")
+    if configured:
+        return configured
     server = request.scope.get("server")
-    if server and server[0] in ("127.0.0.1", "::1", "localhost"):
-        host = f"[{server[0]}]" if ":" in server[0] else server[0]
+    if server and server[0] and server[1]:
+        host = server[0]
+        if host in ("0.0.0.0", "::"):
+            host = "127.0.0.1" if host == "0.0.0.0" else "::1"
+        host = f"[{host}]" if ":" in host else host
         return f"http://{host}:{server[1]}"
     proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
     base = str(request.base_url).rstrip("/")
@@ -151,7 +191,11 @@ def _require(
     session_id: str, principal: Principal, request: Request | None = None
 ) -> site_agent.EditorSession:
     session = site_agent.get(session_id, user_id=principal.user_id)
-    if session is None:
+    # Tied to the school it was opened in, too: a token for another school must
+    # not be swapped into a session that is writing this one's website.
+    if session is None or (
+        not principal.is_superadmin and str(session.school_id) != str(principal.school_id)
+    ):
         raise NotFoundError("That editing session is no longer open. Reload the editor.")
     # Any touch from the browser carries a current token; take it. See
     # EditorSession.rebind — the one the session opened with is good for fifteen
@@ -167,7 +211,7 @@ def _require(
 async def open_session(
     body: OpenIn,
     request: Request,
-    principal: Principal = Depends(current_principal),
+    principal: Principal = Depends(site_editor),
 ) -> dict:
     school_id = active_school_id(principal)
 
@@ -183,6 +227,14 @@ async def open_session(
         running.rebind(bearer=bearer, base_url=base)
         log.info("site_agent rejoined a build in progress")
         return {"session_id": running.id, "live": site_agent.live_count(), "resumed": True}
+
+    # Reap first, so a principal's abandoned tabs do not count against them.
+    await site_agent.reap()
+    mine = [s for s in site_agent._sessions.values() if str(s.user_id) == str(principal.user_id)]
+    if len(mine) >= MAX_SESSIONS_PER_USER:
+        raise TooManyRequestsError(
+            "The website assistant is already open in other tabs. Close one and try again."
+        )
 
     session = site_agent.new_session(school_id=school_id, user_id=principal.user_id)
     # Every write the assistant makes goes back through the ordinary
@@ -212,7 +264,7 @@ async def open_session(
 async def stream(
     session_id: str,
     request: Request,
-    principal: Principal = Depends(current_principal),
+    principal: Principal = Depends(site_editor),
 ) -> StreamingResponse:
     session = _require(session_id, principal, request)
     session.attached = True
@@ -261,7 +313,7 @@ async def send_message(
     session_id: str,
     body: MessageIn,
     request: Request,
-    principal: Principal = Depends(current_principal),
+    principal: Principal = Depends(site_editor),
 ) -> dict:
     session = _require(session_id, principal, request)
     if session.turn is not None and not session.turn.done():
@@ -289,7 +341,7 @@ async def start_build(
     session_id: str,
     body: BriefIn,
     request: Request,
-    principal: Principal = Depends(current_principal),
+    principal: Principal = Depends(site_editor),
 ) -> dict:
     """Build the school's website from the form they just filled in.
 
@@ -320,7 +372,7 @@ async def start_build(
 @router.post("/session/{session_id}/stop")
 async def stop(
     session_id: str,
-    principal: Principal = Depends(current_principal),
+    principal: Principal = Depends(site_editor),
 ) -> dict:
     session = _require(session_id, principal)
     # Told before the interrupt, not after: an import is a loop of turns, and
@@ -341,7 +393,7 @@ async def stop(
 async def keepalive(
     session_id: str,
     request: Request,
-    principal: Principal = Depends(current_principal),
+    principal: Principal = Depends(site_editor),
 ) -> dict:
     """Hand the session a current token, and say whether it is still building.
 
@@ -357,7 +409,7 @@ async def keepalive(
 @router.delete("/session/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def close_session(
     session_id: str,
-    principal: Principal = Depends(current_principal),
+    principal: Principal = Depends(site_editor),
 ) -> None:
     """Close the editor. A build in flight is NOT cancelled.
 

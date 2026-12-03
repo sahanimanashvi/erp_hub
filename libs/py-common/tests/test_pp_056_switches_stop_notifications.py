@@ -45,6 +45,8 @@ class _DB:
                 val = {ch: (None if params[ch] not in doc else str(doc[params[ch]]).lower()) for ch in ("app", "email", "sms")}
                 rows.append(SimpleNamespace(uid=uid, **val))
             return SimpleNamespace(all=lambda: rows)
+        if stmt is notify._MEMBERS:  # both parents belong to the school
+            return SimpleNamespace(all=lambda: [SimpleNamespace(uid=u) for u in params["ids"]])
         if stmt is notify._INSERT:
             self.inserted.extend(params)
         return SimpleNamespace(all=lambda: [])

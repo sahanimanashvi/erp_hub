@@ -109,9 +109,9 @@ export default function AddEmployeePage() {
   const [workedBefore, setWorkedBefore] = useState("");
   const [err, setErr] = useState("");
   const [docFiles, setDocFiles] = useState<Record<string, string>>({});
-  const [creds, setCreds] = useState<{ email: string; password: string; emailed: boolean } | null>(null);
+  const [creds, setCreds] = useState<{ email: string; password: string | null; emailed: boolean } | null>(null);
   // The login an earlier Save created, kept until the employee record is saved too.
-  const provisioned = useRef<{ user_id: string; email: string; temp_password: string; emailed: boolean } | null>(null);
+  const provisioned = useRef<{ user_id: string; email: string; temp_password: string | null; emailed: boolean } | null>(null);
   // The school's own staff fields (Setup → Custom Fields). The API validates
   // them on this save, so they are collected here and sent as profile.custom
   // (toCreatePayload) — a required one no longer fails the save unseen.
@@ -160,7 +160,7 @@ export default function AddEmployeePage() {
       const f = { ...v, ...accessForRole(v.role) };
       // Credential-uniqueness gate first (409 → "already exists") before creating the
       // record. The backend generates a temp password and emails the credentials.
-      let prov: { user_id: string; email: string; temp_password: string; emailed: boolean } | null = null;
+      let prov: { user_id: string; email: string; temp_password: string | null; emailed: boolean } | null = null;
       // A login made by an earlier attempt whose employee record was then
       // refused is reused: asking again answered "already exists", so after one
       // refused save the form could never be saved at all.
@@ -471,8 +471,9 @@ export default function AddEmployeePage() {
           name={v.fullName.trim()}
           subtitle={v.designation || undefined}
           email={creds.email}
-          password={creds.password}
-          emailed={creds.emailed}
+          password={creds.password ?? undefined}
+          existingLogin={!creds.password}
+          emailed={creds.password ? creds.emailed : null}
           onClose={() => { setCreds(null); router.push("/staff"); }}
         />
       )}

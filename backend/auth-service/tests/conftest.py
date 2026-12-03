@@ -30,6 +30,8 @@ class FakeUser:
     is_verified: bool = False
     is_superadmin: bool = False
     auth_provider: str = "local"
+    # The school that issued this login (app/login_owner.py); None = platform.
+    managed_by_school_id: uuid.UUID | None = None
 
 
 @dataclass

@@ -1331,7 +1331,8 @@ async def keep_file(
     ext = ("." + body.file_name.rsplit(".", 1)[-1].lower()) if "." in body.file_name else ""
     content_type = body.content_type or _FILE_TYPES.get(ext) or "application/octet-stream"
     ref = await asyncio.to_thread(store_upload, raw_b64=raw_b64, filename=body.file_name,
-                                  content_type=content_type, key_prefix="imports")
+                                  content_type=content_type, key_prefix="imports",
+                                  school_id=str(batch.school_id))
     await db.execute(text(
         "UPDATE migration_batches SET file_ref = :ref, file_type = :t, file_size = :n WHERE id = CAST(:id AS uuid)"
     ), {"ref": ref, "t": content_type, "n": size, "id": str(batch.id)})

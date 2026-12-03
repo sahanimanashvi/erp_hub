@@ -25,6 +25,7 @@ from app.repositories import (
     NotificationRepository,
 )
 from app.schemas import (
+    ATTACHMENT_MAX_BYTES,
     ConversationOut,
     ConversationStart,
     MessageCreate,
@@ -298,7 +299,7 @@ async def send_message(
     for a in body.attachments:
         ref = await asyncio.to_thread(
             store_upload, raw_b64=a.data_b64, filename=a.file_name, content_type=a.content_type,
-            key_prefix="messages",
+            key_prefix="messages", school_id=school_id, max_bytes=ATTACHMENT_MAX_BYTES,
         )
         files.append({"name": a.file_name, "type": a.content_type, "size": len(a.data_b64) * 3 // 4, "ref": ref})
     msg = await MessageRepository(db).create(

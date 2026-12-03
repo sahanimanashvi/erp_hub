@@ -568,9 +568,16 @@ async def update_concession(
 async def list_student_concessions(
     student_id: str,
     academic_year_id: uuid.UUID | None = None,
-    _: Principal = Depends(_read),
+    principal: Principal = Depends(_read),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[StudentConcessionOut]:
+    """One student's concession awards. The fee office reads any student; a
+    parent or student only their own (the same rule as the fee summary) — the
+    id in the URL is never enough on its own."""
+    if not principal.has(Permission.FEE_MANAGE):
+        mine = {str(s) for s in await billable_student_ids(principal, db)}
+        if str(student_id) not in mine:
+            raise NotFoundError("No concessions for that student")
     stmt = select(StudentConcession).where(StudentConcession.student_id == student_id)
     if academic_year_id:
         stmt = stmt.where(StudentConcession.academic_year_id == academic_year_id)
@@ -667,12 +674,17 @@ async def award_concession(
 async def list_awards(
     status_: str | None = Query(default=None, alias="status", pattern=r"^(pending|approved|rejected|withdrawn)$"),
     academic_year_id: uuid.UUID | None = None,
-    _: Principal = Depends(_read),
+    _: Principal = Depends(_manage),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[StudentConcessionOut]:
     """Every student's concession awards — the approval queue and the register.
 
     Pending first (they are what somebody has to decide), then newest.
+
+    Fee office only (FEE_MANAGE). It took FEE_READ, which every parent and
+    student holds, so a student's login read all 582 awards in the school —
+    other families' scholarships, waivers and the reasons for them. A family
+    reads its own child's through /students/{id}/concessions.
     """
     stmt = select(StudentConcession, FeeConcession).join(
         FeeConcession, FeeConcession.id == StudentConcession.concession_id
@@ -1328,9 +1340,12 @@ _REFUND_METHODS = ("bank", "cash", "cheque", "upi")
 async def list_refunds(
     pg: PaginationParams = Depends(),
     status_filter: str | None = Query(default=None, alias="status"),
-    _: Principal = Depends(_read),
+    _: Principal = Depends(_manage),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> Page[RefundOut]:
+    """The school's refund register. Fee office only (FEE_MANAGE): with
+    FEE_READ any parent or student could list every family's refunds, with the
+    student's name, amount and reason."""
     stmt = select(FeeRefund, Invoice).join(Invoice, Invoice.id == FeeRefund.invoice_id)
     if status_filter:
         stmt = stmt.where(FeeRefund.status == status_filter)
@@ -1357,8 +1372,9 @@ async def request_refund(
     has already been refunded — an over-refund is a school paying out money it
     never took.
     """
+    # Locked: two requests at once must not both fit under the same refundable sum.
     invoice = (
-        await db.execute(select(Invoice).where(Invoice.id == body.invoice_id))
+        await db.execute(select(Invoice).where(Invoice.id == body.invoice_id).with_for_update())
     ).scalar_one_or_none()
     if invoice is None:
         raise NotFoundError("That invoice no longer exists")
@@ -1425,8 +1441,10 @@ async def decide_refund(
     day's collection figure meaningless, and the audit trail would stop being able
     to say what came in.
     """
+    # Locked, then the invoice: two "mark paid" clicks must not both see
+    # 'approved' and pay the money out twice.
     row = (
-        await db.execute(select(FeeRefund).where(FeeRefund.id == refund_id))
+        await db.execute(select(FeeRefund).where(FeeRefund.id == refund_id).with_for_update())
     ).scalar_one_or_none()
     if row is None:
         raise NotFoundError("That refund no longer exists")
@@ -1440,7 +1458,7 @@ async def decide_refund(
         raise ConflictError(f"This refund is already {row.status}; it cannot be {body.status} now")
 
     invoice = (
-        await db.execute(select(Invoice).where(Invoice.id == row.invoice_id))
+        await db.execute(select(Invoice).where(Invoice.id == row.invoice_id).with_for_update())
     ).scalar_one_or_none()
     row.status = body.status
     row.approved_by = principal.user_id

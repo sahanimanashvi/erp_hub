@@ -381,17 +381,17 @@ async def provision_school(
     temp_pw = body.admin.password or _temp_password()
 
     auth = AuthClient(get_settings())
-    # Create (or find) the login FIRST. If auth-service is unreachable, nothing
-    # has been written to the tenancy database yet and there is no tenant to
-    # clean up.
-    created = await auth.create_user(
-        email=str(body.admin.email), password=temp_pw,
-        full_name=body.admin.full_name,
-    )
-    user_id, existed = created["id"], created["existed"]
-
+    # The school first (flushed, not committed), so a NEW login is issued by it
+    # and only it may later reset that login (auth-service app/login_owner.py).
+    # If auth-service is unreachable the request fails and this transaction
+    # rolls the school back: nothing is left behind either way.
     svc = SchoolService(srepo, MembershipRepository(db))
     school, _ = await svc.create(body.school)
+    created = await auth.create_user(
+        email=str(body.admin.email), password=temp_pw,
+        full_name=body.admin.full_name, school_id=str(school.id),
+    )
+    user_id, existed = created["id"], created["existed"]
     role = body.admin.role if body.admin.role in (Role.PRINCIPAL, Role.ACCOUNTANT, Role.HR) else Role.PRINCIPAL
     mrepo = MembershipRepository(db)
     if await mrepo.get_for_user_school(user_id=uuid.UUID(user_id), school_id=school.id) is None:
@@ -413,9 +413,12 @@ async def provision_school(
     password_set = (not existed) or body.reset_existing_password
     emailed = False
     if password_set:
+        # A super-admin route: the platform acts (auth still refuses a
+        # platform admin's own login).
         emailed = await auth.set_password(
-            email=str(body.admin.email), password=temp_pw,
+            email=str(body.admin.email), user_id=user_id, password=temp_pw,
             email_credentials=True, school_name=school.name, role=role.value,
+            platform=True,
         )
     await _log(db, principal, "school.created", str(school.id),
                {"name": school.name, "plan": school.plan, "status": school.status})
@@ -465,7 +468,8 @@ async def provision_admin(
     # Idempotent: an email that already has a login comes back with existed=True
     # and its password untouched.
     created = await auth.create_user(
-        email=str(body.email), password=temp_pw, full_name=body.full_name
+        email=str(body.email), password=temp_pw, full_name=body.full_name,
+        school_id=school_id,
     )
     user_id = created["id"]
     mrepo = MembershipRepository(db)
@@ -483,9 +487,10 @@ async def provision_admin(
     emailed = False
     if not created["existed"]:
         emailed = await auth.set_password(
-            email=str(body.email), password=temp_pw,
+            email=str(body.email), user_id=user_id, password=temp_pw,
             email_credentials=True,
             school_name=(school.name if school else None), role=role.value,
+            platform=True,
         )
     await _log(db, principal, "school.admin_provisioned", school_id,
                {"email": str(body.email), "role": role.value, "emailed": emailed,
@@ -560,7 +565,10 @@ async def provision_member(
     auth = AuthClient(get_settings())
     # create_user is idempotent: an existing email is returned WITHOUT resetting its
     # password, so we can detect duplicates without clobbering anyone's credentials.
-    created = await auth.create_user(email=str(body.email), password=temp_pw, full_name=body.full_name)
+    # A NEW login is issued by this school, which may then manage it.
+    created = await auth.create_user(
+        email=str(body.email), password=temp_pw, full_name=body.full_name, school_id=school_id,
+    )
     user_id = created["id"]
     mrepo = MembershipRepository(db)
     existing = await mrepo.get_for_user_school(user_id=uuid.UUID(user_id), school_id=uuid.UUID(school_id))
@@ -573,19 +581,30 @@ async def provision_member(
         # first, and when the employee record was then refused the login stayed.
         # Every later attempt for that person answered "already exists", so they
         # could never be added. The same hire is being added again, so the login
-        # is theirs: it takes the role asked for and a fresh password below.
+        # is theirs: it takes the role asked for and a fresh password below —
+        # if auth agrees this school may set it (it refuses otherwise).
         existing.role = role
     else:
         await mrepo.create(user_id=uuid.UUID(user_id), school_id=uuid.UUID(school_id), role=role)
-    # Only now do we set the temp password + email it — so a brand-new hire gets
-    # working credentials in their inbox.
-    emailed = await auth.set_password(
-        email=str(body.email), password=temp_pw,
-        email_credentials=True, school_name=(school.name if school else None), role=role,
-    )
-    await _log(db, principal, "school.member_provisioned", school_id, {"email": str(body.email), "role": role})
+    # The password is set only for a login this call created, or this school's
+    # own unclaimed staff login above. An EXISTING login from anywhere else —
+    # a teacher who also works at another school, or any other account whose
+    # email was typed here — joins this school with the password its owner
+    # already uses. Setting it would hand this school someone else's account.
+    password_set = (not created["existed"]) or existing is not None
+    emailed = False
+    if password_set:
+        emailed = await auth.set_password(
+            email=str(body.email), user_id=user_id, password=temp_pw,
+            email_credentials=True, school_name=(school.name if school else None), role=role,
+            school_id=school_id,
+        )
+    await _log(db, principal, "school.member_provisioned", school_id,
+               {"email": str(body.email), "role": role, "password_set": password_set,
+                "reused_existing_login": bool(created["existed"])})
     return {"user_id": user_id, "email": str(body.email), "role": role,
-            "temp_password": temp_pw, "emailed": emailed, "existed": created["existed"]}
+            "temp_password": temp_pw if password_set else None, "password_set": password_set,
+            "emailed": emailed, "existed": created["existed"]}
 
 
 class MemberPasswordSet(BaseModel):
@@ -620,21 +639,33 @@ async def set_member_password(
     # Employees imported or seeded before the Add Employee form existed have no
     # login at all. Issuing a password for them means creating one — the same
     # work provisioning does — rather than refusing and leaving them locked out.
-    created = await auth.create_user(email=str(body.email), password=new_pw, full_name=body.full_name)
+    created = await auth.create_user(
+        email=str(body.email), password=new_pw, full_name=body.full_name, school_id=school_id,
+    )
     user_id = created["id"]
     mrepo = MembershipRepository(db)
     membership = await mrepo.get_for_user_school(
         user_id=uuid.UUID(user_id), school_id=uuid.UUID(school_id)
     )
     if membership is None:
+        if created["existed"]:
+            # The email belongs to a login outside this school. This route used
+            # to add it here and then reset its password, which let any school
+            # take over any account on the platform — the super admin's too.
+            raise ForbiddenError(
+                "This email belongs to a login outside your school, so its password "
+                "can't be set from here. Ask the person to use 'Forgot password'."
+            )
         membership = await mrepo.create(
             user_id=uuid.UUID(user_id), school_id=uuid.UUID(school_id), role=role
         )
     school = await SchoolRepository(db).get(school_id)
+    # auth-service makes the final call: only a login this school issued and
+    # that no other school uses (app/login_owner.py there).
     emailed = await auth.set_password(
-        email=str(body.email), password=new_pw,
+        email=str(body.email), user_id=user_id, password=new_pw,
         email_credentials=True, school_name=(school.name if school else None),
-        role=membership.role,
+        role=membership.role, school_id=school_id,
     )
     await _log(db, principal, "school.member_password_set", school_id,
                {"email": str(body.email), "created_login": not created["existed"]})
@@ -700,9 +731,11 @@ async def reset_admin_password(
     login exists for that email yet (e.g. a demo tenant never provisioned).
     """
     auth = AuthClient(get_settings())
+    # Super-admin route: the platform acts. auth still refuses a platform
+    # admin's own login — that one is changed only by its owner.
     emailed = await auth.set_password(
         email=str(body.email), password=body.password,
-        email_credentials=True, school_name=body.school_name,
+        email_credentials=True, school_name=body.school_name, platform=True,
     )
     await _log(db, principal, "school.admin_password_reset", None, {"email": str(body.email)})
     return {"ok": True, "email": str(body.email), "emailed": emailed}

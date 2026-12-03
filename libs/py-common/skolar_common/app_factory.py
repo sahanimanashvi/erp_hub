@@ -38,12 +38,17 @@ def create_app(
         if on_shutdown:
             await on_shutdown()
 
+    # The interactive docs and the schema behind them are a complete map of the
+    # API. Off in production unless ENABLE_API_DOCS=1 (see
+    # BaseServiceSettings.api_docs_enabled); backend/server.py builds its
+    # aggregated app here too, so it follows the same rule.
+    docs = _api_docs_enabled(settings)
     app = FastAPI(
         title=settings.service_name,
         version=version,
-        docs_url="/docs",
-        redoc_url="/redoc",
-        openapi_url="/openapi.json",
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
         lifespan=lifespan,
     )
 
@@ -71,6 +76,16 @@ def create_app(
     register_exception_handlers(app)
     _apply_openapi_security(app)
     return app
+
+
+def _api_docs_enabled(settings: BaseServiceSettings) -> bool:
+    enabled = getattr(settings, "api_docs_enabled", None)
+    if isinstance(enabled, bool):
+        return enabled
+    # A settings object that predates the property: production means off.
+    return getattr(settings, "environment", "development") != "production" or bool(
+        getattr(settings, "enable_api_docs", False)
+    )
 
 
 def _apply_openapi_security(app: FastAPI) -> None:

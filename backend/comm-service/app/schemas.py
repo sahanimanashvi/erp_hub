@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+from skolar_common.storage import decode_upload
 
 from app import notice_html
 
@@ -145,12 +147,30 @@ class ConversationOut(ORMModel):
 ATTACHMENT_TYPES = {"image/jpeg", "image/png", "image/webp", "application/pdf"}
 ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
 ATTACHMENTS_PER_MESSAGE = 3
+#: The first bytes each allowed type starts with. Checked so a file is the type
+#: it says it is: the declared type is what the other side's browser is told.
+_MAGIC = {
+    "image/jpeg": bytes.fromhex("ffd8ff"),
+    "image/png": bytes.fromhex("89504e470d0a1a0a"),
+}
+
+
+def _matches_type(data: bytes, content_type: str) -> bool:
+    if content_type == "image/webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if content_type == "application/pdf":
+        # A PDF may carry a few junk bytes before its header; readers allow 1 KB.
+        return b"%PDF-" in data[:1024]
+    magic = _MAGIC.get(content_type)
+    return magic is not None and data.startswith(magic)
 
 
 class AttachmentIn(BaseModel):
     file_name: str = Field(min_length=1, max_length=200)
     content_type: str
-    data_b64: str = Field(min_length=1)
+    # A 5 MB file is ~6.7 M base64 characters; the cap refuses a body far past
+    # that before anything decodes it.
+    data_b64: str = Field(min_length=1, max_length=(ATTACHMENT_MAX_BYTES // 3 + 1) * 4 + 128)
 
     @field_validator("content_type")
     @classmethod
@@ -163,11 +183,23 @@ class AttachmentIn(BaseModel):
     @field_validator("data_b64")
     @classmethod
     def _size(cls, v: str) -> str:
-        raw = v.split(",", 1)[1] if v.startswith("data:") and "," in v else v
-        # Four base64 characters carry three bytes.
-        if len(raw) * 3 // 4 > ATTACHMENT_MAX_BYTES:
-            raise ValueError("A file can be at most 5 MB.")
+        # Strictly base64, non-empty, within 5 MB. This used to check only the
+        # length, so a URL sent as "data_b64" was stored as the attachment's
+        # reference and fetched by the server when the file was opened (SSRF).
+        try:
+            raw, _data = decode_upload(v, max_bytes=ATTACHMENT_MAX_BYTES)
+        except ValueError as exc:
+            if "larger" in str(exc):
+                raise ValueError("A file can be at most 5 MB.") from exc
+            raise ValueError("The file did not arrive whole. Try attaching it again.") from exc
         return raw
+
+    @model_validator(mode="after")
+    def _is_what_it_says(self) -> AttachmentIn:
+        head = base64.b64decode(self.data_b64[:2048])
+        if not _matches_type(head, self.content_type):
+            raise ValueError("That file is not the photo or PDF it says it is.")
+        return self
 
 
 class MessageCreate(BaseModel):

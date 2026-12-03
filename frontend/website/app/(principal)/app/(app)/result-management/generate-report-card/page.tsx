@@ -10,6 +10,7 @@ import { ChevronDown, Download, FileBadge, FileText, Loader2, Lock, Printer, Sen
 import { api } from "@skolar/api";
 import { ReportCardView, PrintReportCardsModal } from "@skolar/ui";
 import { ConfirmModal, Toast, useToast } from "@principal/components/actions";
+import { downloadDocument, printDocument } from "@/lib/safe-document";
 import { PageTitle } from "@principal/components/shell/PageTitle";
 import { useSchools } from "@principal/lib/schools";
 import { EXAM_TYPES, TERMS, useSectionReportCards } from "@principal/lib/report-cards";
@@ -53,31 +54,16 @@ function fmt(d: string | null | undefined) {
   try { return new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }); } catch { return d; }
 }
 
-/** Print an HTML document in a hidden frame — no popup for a blocker to stop. */
+/** Print an HTML document in a hidden frame — no popup for a blocker to stop.
+ *  The frame is sandboxed without scripts and the HTML is made inert first
+ *  (lib/safe-document): it is the server's, with every student's name in it,
+ *  and it used to be document.write()n into a same-origin frame. */
 function printHtml(html: string) {
-  const frame = document.createElement("iframe");
-  frame.setAttribute("aria-hidden", "true");
-  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
-  document.body.appendChild(frame);
-  const doc = frame.contentWindow?.document;
-  if (!doc) return;
-  doc.open();
-  doc.write(html);
-  doc.close();
-  setTimeout(() => {
-    frame.contentWindow?.focus();
-    frame.contentWindow?.print();
-    setTimeout(() => frame.remove(), 1000);
-  }, 400);
+  printDocument(html);
 }
 
 function downloadHtml(html: string, name: string) {
-  const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadDocument(html, name);
 }
 
 export default function ReportCardsPage() {

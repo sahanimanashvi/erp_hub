@@ -9,14 +9,23 @@ invoice status, transaction row and ``fee.paid`` event are identical either way:
   records it. A Razorpay ``/webhooks/razorpay`` call is the belt-and-braces
   source of truth if the browser never comes back. See app/gateway.py.
 
-Idempotency: online payments are keyed on the gateway payment id (stored in
-``reference``); a repeat verify or a webhook that races the callback returns the
-existing payment instead of double-charging the invoice.
+Binding: ``/create-order`` records the order (``payment_orders``) with the
+invoice, school and amount it was opened for. ``/verify`` and the webhook credit
+a payment only against that order — so a valid (order, payment, signature)
+triple from one small payment cannot be replayed to settle some other invoice —
+and only for the order's amount, which Razorpay itself must confirm.
+
+Idempotency: both paths go through ``_apply_gateway_payment``, which locks the
+invoice row, then the order row, and credits an order once. Online payments are
+keyed on (school, gateway, gateway payment id), unique in the database
+(0009_gateway_orders), so a repeat verify or a webhook racing the callback
+returns the existing payment instead of double-crediting the invoice.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from decimal import Decimal
 
 from datetime import date, datetime, time, timedelta
@@ -32,17 +41,20 @@ from skolar_common.notify import notify_users
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Permission, Principal
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import gateway
 from app.api.deps import active_school_id, get_tenant_db, require, system_session
 from app.api.scope import may_see_invoice
 from app.api.serialize import orm_to_dict as _ser, receipt_no
-from app.models import Invoice, Payment
+from app.models import Invoice, Payment, PaymentOrder
 from app.repositories import InvoiceRepository, PaymentRepository
 from app.schemas import OrderOut, PaymentCreate, PaymentOut, ReceiptOut, VerifyIn
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
+
+log = logging.getLogger(__name__)
 
 _pay = require(Permission.FEE_PAY)
 _read = require(Permission.FEE_READ)
@@ -53,6 +65,18 @@ _manage = require(Permission.FEE_MANAGE)
 class OnlinePaymentUnavailable(AppError):
     status_code = status.HTTP_409_CONFLICT
     code = "online_payment_unavailable"
+
+
+class PaymentNotApplicable(AppError):
+    """The invoice cannot take this gateway payment (cancelled, or already settled)."""
+    status_code = status.HTTP_409_CONFLICT
+    code = "payment_not_applicable"
+
+
+class GatewayUnconfirmed(AppError):
+    """Razorpay could not be asked about the payment just now."""
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "gateway_unconfirmed"
 
 
 UNAVAILABLE = ("Online payment isn't set up for this school yet. Please pay at the school office; "
@@ -74,14 +98,44 @@ def _status_for(amount: Decimal, paid: Decimal) -> str:
     return "pending"
 
 
-async def _existing_by_reference(db: AsyncSession, invoice_id: str, reference: str) -> Payment | None:
-    """A prior payment with this gateway reference — the idempotency guard."""
+async def _lock_invoice(db: AsyncSession, invoice_id, *, school_id=None) -> Invoice | None:
+    """SELECT … FOR UPDATE: the invoice row, locked until this transaction ends,
+    with its money re-read from the database (populate_existing overwrites a
+    stale copy already in the session). Two payments on one bill — two desks, or
+    a browser verify racing the gateway webhook — then apply one after the
+    other, each to the balance the previous one left, instead of both reading
+    the old balance."""
+    await db.flush()  # never let the re-read overwrite a change not yet written
+    stmt = (
+        select(Invoice).where(Invoice.id == invoice_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if school_id is not None:
+        stmt = stmt.where(Invoice.school_id == school_id)
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def _order(db: AsyncSession, order_id: str, *, lock: bool = False) -> PaymentOrder | None:
+    """The gateway order this server opened under ``order_id``, if it did."""
+    if not order_id:
+        return None
+    stmt = select(PaymentOrder).where(PaymentOrder.order_id == order_id)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def _gateway_payment(db: AsyncSession, *, school_id, gateway_name: str, reference: str) -> Payment | None:
+    """The payment already recorded for this gateway payment id, in this school
+    — the same key as the unique index uq_payments_gateway_reference."""
     if not reference:
         return None
-    row = await db.execute(
-        select(Payment).where(Payment.invoice_id == invoice_id, Payment.reference == reference)
-    )
-    return row.scalars().first()
+    return (await db.execute(
+        select(Payment).where(
+            Payment.school_id == school_id, Payment.gateway == gateway_name, Payment.reference == reference,
+        )
+    )).scalars().first()
 
 
 async def _apply_payment(
@@ -93,15 +147,25 @@ async def _apply_payment(
     reference: str | None,
     school_id: str,
     paid_by: str | None,
+    gateway_name: str | None = None,
 ) -> Payment:
     """Record a payment and roll the invoice forward. The single place invoice
-    status changes, so manual and online payments can never diverge."""
+    status changes, so manual and online payments can never diverge.
+
+    The invoice row is locked (and re-read) first, so the new amount_paid is
+    computed from the committed balance, not from a copy loaded before another
+    payment landed."""
+    locked = await _lock_invoice(db, invoice.id)
+    if locked is None:
+        raise NotFoundError("Invoice not found")
+    invoice = locked
     payment = await PaymentRepository(db).create(
         school_id=school_id,
         invoice_id=str(invoice.id),
         amount=amount,
         method=method,
         reference=reference,
+        gateway=gateway_name,
         status="success",
         paid_by=paid_by,
         # The school's own receipt series (master spec §27), allocated under the
@@ -153,6 +217,67 @@ async def _apply_payment(
         except Exception:  # noqa: BLE001 — the bus must never break payments
             pass
     return payment
+
+
+async def _apply_gateway_payment(
+    db: AsyncSession,
+    *,
+    order: PaymentOrder,
+    gateway_payment_id: str,
+    paid_by: str | None,
+) -> tuple[Payment, bool]:
+    """The one way gateway money reaches an invoice: browser verify and webhook alike.
+
+    Credits the ORDER's amount to the ORDER's invoice in the ORDER's school, at
+    most once. Locks the invoice row, then the order row — always in that order,
+    so a verify and a webhook for the same payment queue behind each other
+    instead of deadlocking — and then:
+
+    * this gateway payment is already recorded → that payment, nothing credited;
+    * the order was already settled (by another attempt) → its payment, nothing
+      credited;
+    * otherwise the payment is recorded and the order marked paid.
+
+    The unique index on (school_id, gateway, reference) is the backstop: should
+    a concurrent writer still get there first, its row is returned. Returns
+    (payment, created).
+    """
+    school_id = order.school_id
+    invoice = await _lock_invoice(db, order.invoice_id, school_id=school_id)
+    if invoice is None:
+        raise NotFoundError("Invoice not found")
+    order = await _order(db, order.order_id, lock=True) or order
+
+    existing = await _gateway_payment(db, school_id=school_id, gateway_name=order.gateway,
+                                      reference=gateway_payment_id)
+    if existing is not None:
+        return existing, False
+    if order.status == "paid":
+        settled = await PaymentRepository(db).get(order.payment_id) if order.payment_id else None
+        if settled is not None:
+            return settled, False
+        raise PaymentNotApplicable("This payment order has already been settled")
+    if invoice.status == "cancelled" or Decimal(invoice.amount) - Decimal(invoice.amount_paid) <= 0:
+        raise PaymentNotApplicable(f"Invoice is already {invoice.status}")
+
+    try:
+        async with db.begin_nested():
+            payment = await _apply_payment(
+                db, invoice=invoice, amount=Decimal(order.amount), method="online",
+                reference=gateway_payment_id, gateway_name=order.gateway,
+                school_id=str(school_id), paid_by=paid_by,
+            )
+    except IntegrityError:
+        existing = await _gateway_payment(db, school_id=school_id, gateway_name=order.gateway,
+                                          reference=gateway_payment_id)
+        if existing is None:
+            raise
+        return existing, False
+    order.status = "paid"
+    order.gateway_payment_id = gateway_payment_id
+    order.payment_id = payment.id
+    await db.flush()
+    return payment, True
 
 
 
@@ -305,6 +430,9 @@ async def pay_invoice(
     (create-order + verify), which checks the payment with the provider.
     """
     invoice = await _guard_payable(await InvoiceRepository(db).get(invoice_id), principal, db)
+    # Lock the row and check the balance as it is NOW: a second desk (or an
+    # online payment) may have taken money on this bill since it was loaded.
+    invoice = await _guard_payable(await _lock_invoice(db, invoice.id), principal, db)
     balance = Decimal(invoice.amount) - Decimal(invoice.amount_paid)
     if body.amount > balance:
         raise AppError(f"Amount exceeds the outstanding balance of {balance}")
@@ -344,10 +472,19 @@ async def create_order(
     # production by default and mark real bills paid.
     if await _school_mode(db, principal) is None:
         raise OnlinePaymentUnavailable(UNAVAILABLE)
+    school_id = active_school_id(principal)
     order = await gateway.create_order(
         amount=balance, receipt=str(invoice.id),
-        notes={"invoice_id": str(invoice.id), "school_id": active_school_id(principal)},
+        notes={"invoice_id": str(invoice.id), "school_id": school_id},
     )
+    # Remember what this order is FOR. /verify and the webhook credit a payment
+    # only against this row: this invoice, this school, this amount, once.
+    db.add(PaymentOrder(
+        school_id=school_id, invoice_id=invoice.id, gateway=order.provider,
+        order_id=order.order_id, amount=balance, amount_paise=order.amount_paise,
+        currency=order.currency, status="created", created_by=principal.user_id,
+    ))
+    await db.flush()
     # The checkout is headed with the family's own school, never a fixed name.
     school_name = await db.scalar(
         text("SELECT name FROM schools WHERE id = CAST(:s AS uuid)"), {"s": active_school_id(principal)}
@@ -367,36 +504,76 @@ async def verify_payment(
     principal: Principal = Depends(_pay),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> PaymentOut:
+    """Record the payment the browser says it just made — once Razorpay agrees.
+
+    A valid (order_id, payment_id, signature) triple used to settle whichever
+    invoice was in the URL, for that invoice's whole balance: one ₹1 payment
+    could be replayed to mark every bill in the family paid. Now the payment is
+    credited only if it was made on an order this server opened for THIS invoice
+    in THIS school, for the order's amount, and Razorpay itself reports it
+    captured/authorized for exactly that amount. A repeat returns the payment
+    already recorded; nothing is ever credited twice.
+    """
+    school_id = active_school_id(principal)
     invoice = await InvoiceRepository(db).get(invoice_id)
-    if invoice is None:
+    if invoice is None or str(invoice.school_id) != str(school_id):
         raise NotFoundError("Invoice not found")
     # Same widening as _guard_payable: a parent verifying the payment they just
     # made must not be refused because the invoice names the bursar as payer.
     if not await may_see_invoice(invoice, principal, db):
         raise ForbiddenError("Not your invoice")
 
-    reference = body.payment_id or body.order_id
-    # A webhook (or a double-tap) may have already recorded this one.
-    existing = await _existing_by_reference(db, invoice_id, reference)
-    if existing is not None:
-        return PaymentOut.model_validate(_ser(existing))
-    if invoice.status in ("paid", "cancelled"):
-        raise AppError(f"Invoice is already {invoice.status}")
-
     # The simulated provider's "success" proves nothing: it is believed only
     # where simulating is allowed, never for a real school in production.
-    if not gateway.live_ready() and await _school_mode(db, principal) != "demo":
+    mode = await _school_mode(db, principal)
+    if mode is None:
         raise OnlinePaymentUnavailable(UNAVAILABLE)
 
-    if not gateway.verify_checkout(
-        order_id=body.order_id, payment_id=body.payment_id or "", signature=body.signature or ""
-    ):
-        raise ForbiddenError("Payment signature verification failed")
+    order = await _order(db, body.order_id)
+    if (order is None or str(order.school_id) != str(school_id)
+            or str(order.invoice_id) != str(invoice.id)):
+        raise ForbiddenError("This payment was not made for this invoice")
+    # Already settled (a double-tap, or the webhook got there first).
+    if order.status == "paid" and order.payment_id:
+        done = await PaymentRepository(db).get(order.payment_id)
+        if done is not None:
+            return PaymentOut.model_validate(_ser(done))
 
-    balance = Decimal(invoice.amount) - Decimal(invoice.amount_paid)
-    payment = await _apply_payment(
-        db, invoice=invoice, amount=balance, method="online", reference=reference,
-        school_id=active_school_id(principal), paid_by=principal.user_id,
+    if order.gateway == "razorpay":
+        if mode != "live":
+            raise OnlinePaymentUnavailable(UNAVAILABLE)
+        payment_id = body.payment_id or ""
+        if not gateway.verify_checkout(order_id=order.order_id, payment_id=payment_id,
+                                       signature=body.signature or ""):
+            raise ForbiddenError("Payment signature verification failed")
+        # The signature proves Razorpay issued this (order, payment) pair; it
+        # says nothing about whether money moved, or how much. Ask Razorpay.
+        try:
+            paid = await gateway.fetch_payment(payment_id)
+        except ValueError as e:
+            raise ForbiddenError("Payment signature verification failed") from e
+        except Exception as e:  # noqa: BLE001 - Razorpay unreachable: the webhook will record it
+            raise GatewayUnconfirmed(
+                "Razorpay could not confirm the payment just now. If money left your account it "
+                "will be recorded automatically in a few minutes; please do not pay again."
+            ) from e
+        if (paid.payment_id != payment_id or paid.order_id != order.order_id
+                or paid.status not in gateway.PAID_STATUSES
+                or paid.amount_paise != int(order.amount_paise)
+                or paid.currency.upper() != str(order.currency).upper()):
+            raise ForbiddenError("Razorpay does not confirm this payment for this invoice")
+        reference = payment_id
+    elif order.gateway == "simulated":
+        if mode != "demo":
+            raise OnlinePaymentUnavailable(UNAVAILABLE)
+        # Derived here, never taken from the client, so a simulated order is one
+        # payment however many ids a client invents for it.
+        reference = f"sim_{order.order_id}"
+    else:
+        raise OnlinePaymentUnavailable(UNAVAILABLE)
+
+    payment, _created = await _apply_gateway_payment(
+        db, order=order, gateway_payment_id=reference, paid_by=principal.user_id,
     )
     return PaymentOut.model_validate(_ser(payment))
 
@@ -407,26 +584,41 @@ async def razorpay_webhook(
     request: Request,
     x_razorpay_signature: str = Header(default=""),
 ) -> dict:
+    """Razorpay's server-to-server word that a payment was captured.
+
+    The invoice comes from OUR order row (found by the payment's order_id), not
+    from the payment's ``notes``; the amount must be the order's. It is applied
+    through the same ``_apply_gateway_payment`` as /verify, so whichever arrives
+    second finds the payment already recorded."""
     raw = await request.body()
     if not gateway.verify_webhook(raw_body=raw, signature=x_razorpay_signature):
         raise ForbiddenError("Invalid webhook signature")
     evt = gateway.parse_webhook(raw)
-    if evt["event"] != "payment.captured" or not evt["invoice_id"]:
+    if evt["event"] != "payment.captured" or not evt["order_id"] or not evt["payment_id"]:
         return {"ok": True, "ignored": evt["event"]}
 
+    # RLS-bypassing (the webhook has no school context), so every read below is
+    # pinned to the order's own school and invoice explicitly.
     async with system_session() as db:
-        invoice = await InvoiceRepository(db).get(evt["invoice_id"])
-        if invoice is None or invoice.status in ("paid", "cancelled"):
-            return {"ok": True}
-        if await _existing_by_reference(db, evt["invoice_id"], evt["payment_id"]):
-            return {"ok": True, "duplicate": True}
-        balance = Decimal(invoice.amount) - Decimal(invoice.amount_paid)
-        pay_amount = min(balance, evt["amount"]) if evt["amount"] > 0 else balance
-        await _apply_payment(
-            db, invoice=invoice, amount=pay_amount, method="online",
-            reference=evt["payment_id"], school_id=str(invoice.school_id), paid_by=None,
-        )
-    return {"ok": True}
+        order = await _order(db, evt["order_id"])
+        if order is None or order.gateway != "razorpay":
+            log.warning("razorpay webhook: payment %s is for unknown order %s", evt["payment_id"], evt["order_id"])
+            return {"ok": True, "ignored": "unknown_order"}
+        if (evt["amount_paise"] != int(order.amount_paise)
+                or str(evt["currency"]).upper() != str(order.currency).upper()):
+            log.warning("razorpay webhook: payment %s amount %s %s does not match order %s (%s %s)",
+                        evt["payment_id"], evt["amount_paise"], evt["currency"], order.order_id,
+                        order.amount_paise, order.currency)
+            return {"ok": True, "ignored": "amount_mismatch"}
+        try:
+            _payment, created = await _apply_gateway_payment(
+                db, order=order, gateway_payment_id=evt["payment_id"], paid_by=None,
+            )
+        except (PaymentNotApplicable, NotFoundError) as e:
+            log.warning("razorpay webhook: payment %s on order %s not applied: %s",
+                        evt["payment_id"], order.order_id, e)
+            return {"ok": True, "ignored": "not_payable"}
+    return {"ok": True, "duplicate": not created}
 
 
 # ---- payment history for an invoice ---------------------------------------
@@ -516,9 +708,17 @@ async def revert_payment(
     payment = await PaymentRepository(db).get(payment_id)
     if payment is None:
         raise NotFoundError("Receipt not found")
-    invoice = await InvoiceRepository(db).get(str(payment.invoice_id))
+    # Lock the invoice, then the receipt (the order _apply_payment uses) and
+    # re-read both: two clicks on Revert must not take the money off twice.
+    invoice = await _lock_invoice(db, payment.invoice_id)
     if invoice is None:
         raise NotFoundError("Invoice not found")
+    payment = (await db.execute(
+        select(Payment).where(Payment.id == payment.id)
+        .with_for_update().execution_options(populate_existing=True)
+    )).scalars().first()
+    if payment is None:
+        raise NotFoundError("Receipt not found")
     if payment.status == "reverted":
         return _receipt(payment, invoice)
     if payment.status != "success":

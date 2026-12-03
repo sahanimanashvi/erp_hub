@@ -327,7 +327,8 @@ export default function StudentsPage() {
   // A password that has just been issued. It exists here and nowhere else —
   // auth keeps a hash — so the dialog that shows it is the only chance to read
   // it, and closing the dialog is what throws it away.
-  const [issued, setIssued] = useState<{ name: string; email: string; password: string } | null>(null);
+  // password null: the login already existed and was linked unchanged.
+  const [issued, setIssued] = useState<{ name: string; email: string; password: string | null } | null>(null);
   const rawById = (id: string) => (studentsQ.data?.items ?? []).find((x) => x.id === id) ?? null;
 
   const deleteMut = useMutation({
@@ -932,7 +933,8 @@ export default function StudentsPage() {
           title="Student login created"
           name={issued.name}
           email={issued.email}
-          password={issued.password}
+          password={issued.password ?? undefined}
+          existingLogin={!issued.password}
           onClose={() => setIssued(null)}
         />
       )}

@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import sys
 
+from skolar_common.database import enter_platform_scope
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -94,7 +95,7 @@ async def run(school_name: str, *, apply: bool, do_tidy: bool) -> int:
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
-            await conn.execute(text("SELECT set_config('app.bypass_rls', 'on', true)"))
+            await enter_platform_scope(conn)
             school_id, board = await _school(conn, school_name)
             print(f"{school_name}: board {board or '(not set)'}")
             if not board:

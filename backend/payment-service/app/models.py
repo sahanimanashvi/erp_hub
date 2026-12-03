@@ -14,7 +14,7 @@ from datetime import date
 from decimal import Decimal
 
 from skolar_common.models import TenantModel
-from sqlalchemy import Boolean, Date, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, Index, Integer, Numeric, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -247,8 +247,50 @@ class Payment(TenantModel):
     refunded: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text)
     collected_by_name: Mapped[str | None] = mapped_column(String(120))
+    # "razorpay" | "simulated" for money taken through the online gateway (then
+    # ``reference`` is the gateway's payment id), NULL for anything recorded at
+    # the counter. Unique per (school_id, gateway, reference) — see
+    # 0009_gateway_orders — so one gateway payment can be credited only once.
+    gateway: Mapped[str | None] = mapped_column(String(16))
 
     invoice: Mapped[Invoice] = relationship(back_populates="payments")
+
+    __table_args__ = (
+        Index(
+            "uq_payments_gateway_reference", "school_id", "gateway", "reference", unique=True,
+            postgresql_where=text("gateway IS NOT NULL AND reference IS NOT NULL"),
+        ),
+    )
+
+
+class PaymentOrder(TenantModel):
+    """A gateway order this server opened: for which invoice, for how much.
+
+    ``/verify`` and the webhook only ever credit a payment against the order it
+    was made for, so a valid (order, payment, signature) triple from one small
+    payment cannot be replayed against some other invoice, and the amount
+    credited is the order's — never the invoice's balance at verify time.
+    ``status`` goes ``created`` → ``paid`` exactly once (0009_gateway_orders).
+    """
+
+    __tablename__ = "payment_orders"
+
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("invoices.id", ondelete="RESTRICT"),
+        nullable=False, index=True,
+    )
+    gateway: Mapped[str] = mapped_column(String(16), nullable=False)
+    order_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    amount_paise: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
+    # created | paid
+    status: Mapped[str] = mapped_column(String(12), default="created", nullable=False)
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(64))
+    payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("payments.id", ondelete="RESTRICT")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class InvoiceItem(TenantModel):

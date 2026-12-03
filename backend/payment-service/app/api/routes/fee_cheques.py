@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, get_tenant_db, require
 from app.api.routes.fees import _bill_to
-from app.api.routes.payments import _apply_payment, _status_for
+from app.api.routes.payments import _apply_payment, _lock_invoice, _status_for
 from app.repositories import InvoiceRepository, PaymentRepository
 
 router = APIRouter(prefix="/api/payments/cheques", tags=["fee-cheques"])
@@ -95,10 +95,13 @@ def _out(r: Any) -> dict:
     }
 
 
-async def _get(db: AsyncSession, cid: str) -> Any:
+async def _get(db: AsyncSession, cid: str, *, lock: bool = False) -> Any:
+    """One cheque. ``lock`` holds the cheque row until the transaction ends, so
+    two Clear (or Bounce) clicks act one after the other: the second sees the
+    status the first left and is refused, instead of both recording the money."""
     r = (await db.execute(text(
         f"SELECT {_COLS} FROM fee_cheques c LEFT JOIN invoices i ON i.id = c.invoice_id LEFT JOIN payments p ON p.id = c.payment_id "
-        "WHERE c.id = CAST(:id AS uuid)"), {"id": cid})).first()
+        "WHERE c.id = CAST(:id AS uuid)" + (" FOR UPDATE OF c" if lock else "")), {"id": cid})).first()
     if r is None:
         raise NotFoundError("Cheque not found")
     return r
@@ -200,13 +203,13 @@ async def deposit(cheque_id: str, body: DepositIn, _: Principal = Depends(_manag
 
 @router.post("/{cheque_id}/clear")
 async def clear(cheque_id: str, body: ClearIn, principal: Principal = Depends(_manage), db: AsyncSession = Depends(get_tenant_db, scope="function")) -> dict:
-    c = await _get(db, cheque_id)
+    c = await _get(db, cheque_id, lock=True)
     if c.status not in ("received", "deposited"):
         raise ValidationError(f"This cheque is {c.status}")
     on = body.cleared_on or date_cls.today()
     if on < c.cheque_date:
         raise ValidationError(f"The cheque is dated {c.cheque_date}; it cannot clear before then")
-    inv = await InvoiceRepository(db).get(c.invoice_id) if c.invoice_id else None
+    inv = await _lock_invoice(db, c.invoice_id) if c.invoice_id else None
     if inv is None or inv.status in ("paid", "cancelled"):
         raise AppError("The invoice is no longer open to pay; return the cheque instead")
     balance = Decimal(inv.amount) - Decimal(inv.amount_paid)
@@ -224,14 +227,15 @@ async def clear(cheque_id: str, body: ClearIn, principal: Principal = Depends(_m
 
 @router.post("/{cheque_id}/bounce")
 async def bounce(cheque_id: str, body: BounceIn, principal: Principal = Depends(_manage), db: AsyncSession = Depends(get_tenant_db, scope="function")) -> dict:
-    c = await _get(db, cheque_id)
+    c = await _get(db, cheque_id, lock=True)
     if c.status not in ("received", "deposited", "cleared"):
         raise ValidationError(f"This cheque is {c.status}")
     sid = active_school_id(principal)
     if c.status == "cleared" and c.payment_id:
-        # Recorded as paid, now dishonoured: the payment comes back off the invoice.
+        # Recorded as paid, now dishonoured: the payment comes back off the invoice
+        # (locked and re-read, so it comes off the balance as it is now).
+        inv = await _lock_invoice(db, c.invoice_id) if c.invoice_id else None
         pay = await PaymentRepository(db).get(c.payment_id)
-        inv = await InvoiceRepository(db).get(c.invoice_id) if c.invoice_id else None
         if pay is not None and pay.status == "success" and inv is not None:
             new_paid = max(Decimal(inv.amount_paid) - Decimal(pay.amount), Decimal(0))
             await PaymentRepository(db).update(pay, status="reverted")

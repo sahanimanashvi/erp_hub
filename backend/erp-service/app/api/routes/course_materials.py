@@ -19,11 +19,12 @@ resolve the section from the token instead of trusting a query string.
 from __future__ import annotations
 
 import asyncio
+import base64
 
 from fastapi import APIRouter, BackgroundTasks, Depends, status
 from skolar_common.exceptions import ForbiddenError, NotFoundError, ValidationError
 from skolar_common.rbac import Permission, Principal, Role
-from skolar_common.storage import store_upload
+from skolar_common.storage import key_from_ref, read_stored, store_upload
 from skolar_common.teacher_scope import assert_section_in_scope, is_teacher, my_section_ids, my_staff_id
 from sqlalchemy import false as sa_false
 from sqlalchemy import select, text
@@ -208,6 +209,7 @@ async def create_material(
     data["file_data"] = await asyncio.to_thread(
         store_upload, raw_b64=body.file_data, filename=body.file_name,
         content_type=body.file_type, key_prefix="course-materials",
+        school_id=active_school_id(principal),
     )
     if body.category == "note" and not body.section_id:
         raise ValidationError("Choose the class this note is for.")
@@ -293,7 +295,17 @@ async def download_material(
         allowed = await _readable_sections(db, principal)
         if str(row.section_id) not in allowed or not row.visible_to_students:
             raise ForbiddenError("This material was not shared with your class.")
-    return {"file_name": row.file_name, "file_type": row.file_type, "file_data": row.file_data}
+    data = row.file_data
+    # A disk/s3 reference (/api/files/...) is not something the portals can open
+    # (they take an https URL or base64), so the bytes go out as base64, read for
+    # this school only.
+    if key_from_ref(data or "") is not None:
+        try:
+            blob = await asyncio.to_thread(read_stored, data, school_id=principal.school_id)
+        except (OSError, ValueError) as exc:
+            raise NotFoundError("This file could not be found.") from exc
+        data = base64.b64encode(blob).decode()
+    return {"file_name": row.file_name, "file_type": row.file_type, "file_data": data}
 
 
 @router.patch("/{material_id}", response_model=CourseMaterialOut)

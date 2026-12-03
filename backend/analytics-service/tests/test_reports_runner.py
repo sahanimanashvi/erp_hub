@@ -10,6 +10,8 @@ spin every tick.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -38,16 +40,32 @@ SCHOOL = uuid.uuid4()
 
 
 class FakeSession:
-    def __init__(self, rows: list[ScheduledReport]):
+    """Schedules, plus the creator's login and membership (runner.creator_refusal):
+    by default an active platform admin who still holds the role."""
+
+    def __init__(self, rows: list[ScheduledReport], *, active: bool = True,
+                 superadmin: bool = True, member: bool = True, login: bool = True):
         self.rows = rows
         self.added: list[object] = []
+        self.active, self.superadmin, self.member, self.login = active, superadmin, member, login
+        self.member_params: dict | None = None
 
-    async def execute(self, _stmt):
+    async def execute(self, stmt, params=None):
         rows = self.rows
+        sql = str(stmt)
+        first = None
+        if "FROM users" in sql:
+            first = SimpleNamespace(is_active=self.active, is_superadmin=self.superadmin) if self.login else None
+        elif "FROM memberships" in sql:
+            self.member_params = params
+            first = (1,) if self.member else None
 
         class Res:
             def scalars(self):
                 return list(rows)
+
+            def first(self):
+                return first
 
         return Res()
 
@@ -386,3 +404,35 @@ def test_graph_send_puts_attachments_on_the_message(monkeypatch):
     # No attachments: no key, so plain mail is unchanged.
     assert graph_mail.send("a@x.com", "S", "B")
     assert "attachments" not in sent["body"]["message"]
+
+
+# ---- the creator must still have the access the schedule was made with ------
+# (security review: a removed principal kept receiving the school's reports, and
+# a platform schedule minted a super-admin token for whoever once created it)
+
+@pytest.mark.parametrize("session_kw, schedule_kw, reason", [
+    ({"login": False}, {}, "no longer has an active login"),
+    ({"active": False}, {}, "no longer has an active login"),
+    ({"superadmin": False}, {}, "no longer a platform admin"),
+    ({"superadmin": False, "member": False},
+     {"school_id": SCHOOL, "platform_scope": False, "created_by_role": "principal"},
+     "no longer holds that role"),
+])
+async def test_a_schedule_whose_creator_lost_access_is_paused_and_sends_nothing(
+    monkeypatch, settings, session_kw, schedule_kw, reason,
+):
+    sent = _mail(monkeypatch, [])
+    db, row = FakeSession([], **session_kw), _schedule(**schedule_kw)
+    assert await runner.run_one(None, settings, db, row, now=NOW) == "failed"
+    assert row.status == "paused" and reason in row.last_error
+    assert db.jobs == [] and sent == []
+    assert db.audits and db.audits[0].action == "report.schedule_paused"
+
+
+async def test_a_school_schedule_checks_the_creators_current_role_in_that_school(monkeypatch, settings):
+    _mail(monkeypatch, [])
+    db = FakeSession([], superadmin=False, member=True)
+    row = _schedule(school_id=SCHOOL, platform_scope=False, created_by_role="principal",
+                    report_key="platform.total_schools")
+    await runner.run_one(None, settings, db, row, now=NOW)
+    assert db.member_params == {"u": CREATOR, "s": SCHOOL, "r": "principal"}

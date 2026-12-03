@@ -8,7 +8,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, EmailStr, Field
-from skolar_common.exceptions import AppError, ConflictError, NotFoundError
+from skolar_common.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Principal, Role
 from sqlalchemy import text as sa_text
@@ -258,13 +258,21 @@ async def invite_rbac_member(
     member_status = body.status if body.status in _INVITE_STATUSES else "invited"
     temp_pw = body.password or _temp_password()
     auth = AuthClient(get_settings())
+    created_login = False
     if body.user_id:
+        # A raw login id names someone this school may never have met: any
+        # account on the platform could be pulled into the school (and its
+        # name and email read back). Only the platform may do that.
+        if not principal.is_superadmin:
+            raise ForbiddenError("Invite people by email.")
         user_id = body.user_id
     else:
         created = await auth.create_user(
-            email=str(body.email), password=temp_pw, full_name=body.full_name
+            email=str(body.email), password=temp_pw, full_name=body.full_name,
+            school_id=school_id,
         )
         user_id = created["id"]
+        created_login = not created["existed"]
     repo = MembershipRepository(db)
     existing = await repo.get_for_user_school(
         user_id=uuid.UUID(user_id), school_id=uuid.UUID(school_id)
@@ -276,21 +284,25 @@ async def invite_rbac_member(
         role=body.role, status=member_status,
     )
     school = await SchoolRepository(db).get(school_id)
-    if body.email and body.send_invite:
+    # Only a login this invite created gets a password (and an email with it).
+    # An existing login — someone else's account — joins with the password its
+    # owner already uses; resetting it here handed this school that account.
+    if created_login and body.send_invite:
         # Delivery is a no-op unless the deployment has an e-mail channel
         # configured — locally nothing leaves the machine.
         await auth.set_password(
-            email=str(body.email), password=temp_pw, email_credentials=True,
+            email=str(body.email), user_id=user_id, password=temp_pw, email_credentials=True,
             school_name=(school.name if school else None), role=body.role,
+            school_id=school_id,
         )
     await ActivityLogRepository(db).record(
         actor_user_id=principal.user_id, actor_email=None, action="school.member_invited",
         target_type="membership", target_id=str(m.id),
         detail={"email": str(body.email) if body.email else None, "role": body.role,
-                "status": member_status},
+                "status": member_status, "created_login": created_login},
     )
     logins = await _logins(db, [m.user_id])
-    return _rich(m, logins.get(str(m.user_id)), temp_password=temp_pw if body.email else None)
+    return _rich(m, logins.get(str(m.user_id)), temp_password=temp_pw if created_login else None)
 
 
 @router.patch("/memberships/{membership_id}", response_model=RichMemberOut)
@@ -371,9 +383,14 @@ async def reset_invite(
     temp_pw = _temp_password()
     school = await SchoolRepository(db).get(str(m.school_id))
     auth = AuthClient(get_settings())
+    # auth-service refuses unless this school issued the login and no other
+    # school uses it (app/login_owner.py there) — a membership alone is not
+    # ownership: anyone's account can be invited into a school.
     await auth.set_password(
-        email=email, password=temp_pw, email_credentials=True,
+        email=email, user_id=str(m.user_id), password=temp_pw, email_credentials=True,
         school_name=(school.name if school else None), role=m.role,
+        school_id=None if principal.is_superadmin else str(m.school_id),
+        platform=principal.is_superadmin,
     )
     if m.status == "suspended":
         m.status = "invited"

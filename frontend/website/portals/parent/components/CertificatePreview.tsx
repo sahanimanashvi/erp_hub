@@ -11,6 +11,7 @@ import { Download, Loader2, Printer, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Certificate, type CertType } from "@skolar/api";
 import { useModalBehaviour } from "@parent/lib/modal";
+import { DOCUMENT_SANDBOX, downloadDocument, inertDocumentHtml, printDocument } from "@/lib/safe-document";
 
 export const CERT_TYPE_LABEL: Record<CertType, string> = {
   bonafide: "Bonafide Certificate",
@@ -74,7 +75,10 @@ export function CertificatePreview({ cert, onClose }: { cert: Certificate; schoo
             ) : copyQ.isError ? (
               <p className="py-16 text-center text-sm text-red-600">{copyQ.error instanceof Error ? copyQ.error.message : "Couldn’t load this certificate."}</p>
             ) : (
-              <iframe title={CERT_TYPE_LABEL[cert.cert_type]} srcDoc={html} className="mx-auto h-[65vh] w-full rounded-lg bg-white shadow-sm" />
+              // Sandboxed with nothing allowed: the certificate carries names
+              // typed by the public (the admission enquiry form), so it must
+              // never be able to run script in this session.
+              <iframe title={CERT_TYPE_LABEL[cert.cert_type]} sandbox={DOCUMENT_SANDBOX} srcDoc={inertDocumentHtml(html)} className="mx-auto h-[65vh] w-full rounded-lg bg-white shadow-sm" />
             )}
           </div>
           {copyQ.data?.revoked && (
@@ -98,14 +102,11 @@ export function CertificatePreview({ cert, onClose }: { cert: Certificate; schoo
   );
 }
 
-/** Open a certificate's own page and its print dialog, where "Save as PDF" lives. */
+/** The print dialog for the certificate alone, where "Save as PDF" lives.
+ *  Printed from a hidden script-less frame (lib/safe-document), not written into
+ *  a same-origin window: the HTML is the server's, with names in it. */
 export function printCertificateHtml(html: string) {
-  const w = window.open("", "_blank", "width=840,height=1100");
-  if (!w) return;
-  w.document.write(html);
-  w.document.close();
-  w.focus();
-  setTimeout(() => w.print(), 350);
+  printDocument(html);
 }
 
 /**
@@ -114,12 +115,6 @@ export function printCertificateHtml(html: string) {
  * for documents, so a PDF comes from Print > Save as PDF.
  */
 export function saveCertificateHtml(cert: Certificate, html: string) {
-  const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${CERT_TYPE_LABEL[cert.cert_type].replace(/[^a-z0-9]+/gi, "-")}-${cert.certificate_no.replace(/[^a-z0-9]+/gi, "-")}.html`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  // Saved inert (no script, CSP inside), so opening the file later runs nothing.
+  downloadDocument(html, `${CERT_TYPE_LABEL[cert.cert_type].replace(/[^a-z0-9]+/gi, "-")}-${cert.certificate_no.replace(/[^a-z0-9]+/gi, "-")}.html`);
 }

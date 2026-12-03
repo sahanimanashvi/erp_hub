@@ -409,7 +409,10 @@ from app.api.routes import site_agent as site_agent_routes  # noqa: E402
 
 
 class FakePrincipal:
+    # The routes are the principal's only, and a session belongs to its school.
     user_id = "user-1"
+    school_id = "school-1"
+    is_superadmin = False
 
 
 def _session_with_a_build_running():

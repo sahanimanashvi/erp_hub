@@ -46,6 +46,8 @@ class _DB:
             return SimpleNamespace(scalar=lambda: self.school)
         if stmt is notify._SWITCHES:
             return SimpleNamespace(all=lambda: [])
+        if stmt is notify._MEMBERS:  # every recipient here is the school's
+            return SimpleNamespace(all=lambda: [SimpleNamespace(uid=u) for u in params["ids"]])
         return SimpleNamespace(all=lambda: [SimpleNamespace(id=U1, email=None, phone="9876543210")])
 
 

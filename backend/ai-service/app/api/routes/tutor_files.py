@@ -128,7 +128,7 @@ async def upload(
     stem = name.rsplit(".", 1)[0] if "." in name else name
     ref = await asyncio.to_thread(store_upload, raw_b64=base64.b64encode(blob).decode(),
                                   filename=f"{stem}.{ext}", content_type=ctype,
-                                  key_prefix="tutor-files")
+                                  key_prefix="tutor-files", school_id=str(active_school_id(p)))
     f = AiTutorFile(school_id=uuid.UUID(str(active_school_id(p))),
                     user_id=uuid.UUID(str(p.user_id)),
                     title=(body.title.strip() or stem)[:200], file_name=name[:255],

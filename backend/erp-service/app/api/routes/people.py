@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from skolar_common.database import enter_platform_scope
 from skolar_common.exceptions import ConflictError, NotFoundError, ValidationError
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.module_access import (
@@ -50,7 +51,15 @@ from app.api.serialize import orm_to_dict as _ser
 from app.assignment_grades import assignment_grades
 from app.attendance_days import month_span, register
 from app.models import (
-    AdmissionApplication, Certificate, Guardian, SchoolClass, Section, Staff, Student, StudentEnrollment,
+    AdmissionApplication,
+    Certificate,
+    Guardian,
+    SchoolClass,
+    Section,
+    Staff,
+    Student,
+    StudentEnrollment,
+    StudentGuardian,
 )
 from app.repositories import (
     GuardianRepository,
@@ -76,6 +85,7 @@ from app.schemas import (
     staff_designation,
 )
 from app.school_clock import school_now
+from app.school_logins import member_login
 from app.staff_login_email import apply_login_move, move_login_email, plan_login_email_change
 from app.student_access import sync_student_access
 
@@ -117,11 +127,12 @@ _STAFF_DATA_TABLES = ["leave_requests", "payslips", "staff_loans"]
 
 async def _bypass_rls(db: AsyncSession) -> None:
     """Let this privileged erase reach RLS-protected and cross-service rows
-    (attendance, invoices, marks, the auth login). Transaction-LOCAL (third arg
-    true) so it resets when the request's transaction ends — never leaks to a
-    pooled connection. Every purge DELETE is still explicitly scoped by id, so
-    there is no cross-tenant exposure."""
-    await db.execute(text("SELECT set_config('app.bypass_rls', 'on', true)"))
+    (attendance, invoices, marks, the auth login), as the platform role.
+    Transaction-local (SET LOCAL ROLE), so it ends with the request's
+    transaction and never leaks to a pooled connection. Every purge DELETE is
+    still explicitly scoped by id and school, so there is no cross-tenant
+    exposure."""
+    await enter_platform_scope(db)
 
 
 def _login_emails(row) -> list[str]:
@@ -132,11 +143,27 @@ def _login_emails(row) -> list[str]:
     return [v for v in vals if isinstance(v, str) and "@" in v]
 
 
-async def _purge_logins(db: AsyncSession, *, user_id=None, emails=()) -> None:
-    """Delete the login credential(s) for this person — sessions and school
-    memberships too. Resolves logins BOTH by the linked ``user_id`` AND by matching
-    email, so a record that was never linked (no user_id) still has its credential
-    removed and the email freed for re-use."""
+async def _purge_logins(db: AsyncSession, *, school_id, user_id=None, emails=()) -> None:
+    """Take this person's access to THIS school away, and delete their login only
+    when nothing else uses it.
+
+    Resolves logins by the linked ``user_id`` and by matching email, so a record
+    that was never linked still loses its credential. But a login is a
+    platform-wide identity, and both of those can point at someone else's: the
+    email on a record is typed by the school, and a staff/student record could
+    carry any user id. This used to delete every membership the login had, in
+    every school, and then the login itself — so a school could erase any
+    account on the platform, and removing a teacher here also locked them out
+    of the other school they work at. Now:
+
+    * only this school's memberships are removed;
+    * the login itself (and its sessions) is deleted only when THIS school
+      issued it (``users.managed_by_school_id``), it is not a platform admin, and
+      no membership anywhere is left.
+
+    Runs under the purge's RLS bypass, so "no membership left" sees every school.
+    """
+    sch = str(school_id)
     uids: set[str] = set()
     if user_id:
         uids.add(str(user_id))
@@ -147,13 +174,27 @@ async def _purge_logins(db: AsyncSession, *, user_id=None, emails=()) -> None:
             text("SELECT id FROM users WHERE lower(email) = lower(:e)"), {"e": email}
         )).scalars().all()
         uids.update(str(u) for u in found)
+    orphan_of_this_school = (
+        "EXISTS (SELECT 1 FROM users u WHERE u.id = CAST(:uid AS uuid) "
+        "        AND u.managed_by_school_id = CAST(:sch AS uuid) AND NOT u.is_superadmin) "
+        "AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = CAST(:uid AS uuid))"
+    )
     for uid in uids:
-        for tbl in ("refresh_tokens", "memberships"):
-            await db.execute(text(f"DELETE FROM {tbl} WHERE user_id = :uid"), {"uid": uid})
-        await db.execute(text("DELETE FROM users WHERE id = :uid"), {"uid": uid})
+        p = {"uid": uid, "sch": sch}
+        await db.execute(text(
+            "DELETE FROM memberships WHERE user_id = CAST(:uid AS uuid) "
+            "AND school_id = CAST(:sch AS uuid)"
+        ), p)
+        await db.execute(text(
+            "DELETE FROM refresh_tokens WHERE user_id = CAST(:uid AS uuid) "
+            f"AND {orphan_of_this_school}"
+        ), p)
+        await db.execute(text(
+            f"DELETE FROM users WHERE id = CAST(:uid AS uuid) AND {orphan_of_this_school}"
+        ), p)
 
 
-async def _purge_student(db: AsyncSession, student_id, user_id, emails=()) -> None:
+async def _purge_student(db: AsyncSession, student_id, user_id, emails=(), *, school_id) -> None:
     await _bypass_rls(db)
     sid = {"sid": str(student_id)}
     # Preserve the admission/enquiry history — just unlink the (deleted) student.
@@ -179,10 +220,10 @@ async def _purge_student(db: AsyncSession, student_id, user_id, emails=()) -> No
             "DELETE FROM guardians g WHERE g.id = :gid "
             "AND NOT EXISTS (SELECT 1 FROM student_guardians sg WHERE sg.guardian_id = g.id)"
         ), {"gid": str(gid)})
-    await _purge_logins(db, user_id=user_id, emails=emails)
+    await _purge_logins(db, school_id=school_id, user_id=user_id, emails=emails)
 
 
-async def _purge_staff(db: AsyncSession, staff_id, user_id, emails=()) -> None:
+async def _purge_staff(db: AsyncSession, staff_id, user_id, emails=(), *, school_id) -> None:
     await _bypass_rls(db)
     sid = {"sid": str(staff_id)}
     await db.execute(text("DELETE FROM attendance WHERE person_type = 'staff' AND person_id = :sid"), sid)
@@ -191,7 +232,7 @@ async def _purge_staff(db: AsyncSession, staff_id, user_id, emails=()) -> None:
     # Remaining staff_id references (sections.class_teacher_id, etc.) are ON DELETE
     # SET NULL, so deleting the row nulls them automatically.
     await db.execute(text("DELETE FROM staff WHERE id = :sid"), sid)
-    await _purge_logins(db, user_id=user_id, emails=emails)
+    await _purge_logins(db, school_id=school_id, user_id=user_id, emails=emails)
 
 
 async def _reject_duplicate_admission_no(
@@ -373,6 +414,7 @@ async def create_staff(
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> StaffOut:
     values = body.model_dump()
+    values["user_id"] = await member_login(db, values.get("user_id"), active_school_id(principal))
     values["employee_no"] = str(values["employee_no"]).strip()
     # One staff create at a time per school, until this transaction commits:
     # two saves at once otherwise both read the same highest EMP-<n> and both
@@ -813,12 +855,12 @@ async def delete_staff(
     # Erasing your own record deletes the login you are using, mid-action.
     if principal.user_id and row.user_id and str(row.user_id) == str(principal.user_id):
         raise ValidationError("You can't delete your own record. Ask another administrator.")
-    user_id, emails = row.user_id, _login_emails(row)
+    user_id, emails, school_id = row.user_id, _login_emails(row), row.school_id
     # Drop the ORM's copy first: the purge deletes the row underneath the
     # session, and a stale instance left in the identity map is flushed back
     # out as an UPDATE against a row that no longer exists.
     db.expunge(row)
-    await _purge_staff(db, staff_id, user_id, emails)
+    await _purge_staff(db, staff_id, user_id, emails, school_id=school_id)
 
 
 class StaffBulkDeleteIn(BulkDeleteIn):
@@ -849,9 +891,10 @@ async def bulk_delete_staff(
         if me and str(row.user_id or "") == me:
             skipped += 1
             continue
-        staff_id, user_id, emails = row.id, row.user_id, _login_emails(row)
+        staff_id, user_id, school_id = row.id, row.user_id, row.school_id
+        emails = _login_emails(row)
         db.expunge(row)
-        await _purge_staff(db, staff_id, user_id, emails)
+        await _purge_staff(db, staff_id, user_id, emails, school_id=school_id)
         done += 1
     if not body.all_matching:
         skipped += max(0, len(body.ids) - len(rows))
@@ -880,6 +923,7 @@ async def create_student(
     source: str | None = Query(default=None, max_length=16),
 ) -> StudentOut:
     values = body.model_dump()
+    values["user_id"] = await member_login(db, values.get("user_id"), active_school_id(principal))
     # Require Aadhaar at admission (Admission Settings, on unless turned off):
     # the student's, father's and mother's numbers, refused per field.
     if source not in aadhaar_rule.EXEMPT_SOURCES and await aadhaar_rule.is_required(db):
@@ -1261,12 +1305,12 @@ async def delete_student(
 async def _deactivate_student(db: AsyncSession, row: Student, principal: Principal) -> None:
     """What deleting a student means: inactive, login removed, data kept."""
     await _bypass_rls(db)
-    user_id, emails = row.user_id, _login_emails(row)
+    user_id, emails, school_id = row.user_id, _login_emails(row), row.school_id
     await db.execute(text("UPDATE students SET status = 'inactive', user_id = NULL WHERE id = :s"), {"s": str(row.id)})
     row.status, row.user_id = "inactive", None
     # Their enrollment closes too, so a promotion no longer carries them along (M10).
     await sync_enrollment(db, row, principal=principal)
-    await _purge_logins(db, user_id=user_id, emails=emails)
+    await _purge_logins(db, school_id=school_id, user_id=user_id, emails=emails)
 
 
 class StudentBulkDeleteIn(BulkDeleteIn):
@@ -1302,13 +1346,32 @@ async def bulk_delete_students(
 @router.get("/guardians", response_model=Page[GuardianRow])
 async def list_guardians(
     pg: PaginationParams = Depends(),
-    _: Principal = Depends(_student_read),
+    principal: Principal = Depends(_student_read),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> Page[GuardianRow]:
-    """All guardians in the school, each with the students they're linked to."""
-    guardians, total = await GuardianRepository(db).list_paginated(limit=pg.limit, offset=pg.offset)
+    """All guardians in the school, each with the students they're linked to.
+
+    A teacher gets the families of the sections they teach, and only those
+    children on each row, as the student list and record are scoped
+    (``_student_query``, ``get_student``). This list was not, so every teacher
+    could read every family's names, phone numbers and e-mail addresses.
+    """
+    mine = await my_section_ids(principal, db)
+    scope = None
+    if mine is not None:
+        visible = select(Student.id).where(Student.section_id.in_(mine) if mine else sa_false())
+        scope = Guardian.id.in_(
+            select(StudentGuardian.guardian_id).where(StudentGuardian.student_id.in_(visible))
+        )
+    guardians, total = await GuardianRepository(db).list_paginated(
+        limit=pg.limit, offset=pg.offset, extra_where=scope,
+    )
     links = await StudentGuardianRepository(db).list_all()
     students = await StudentRepository(db).list_all()
+    if mine is not None:
+        seen = {str(st.id) for st in students
+                if st.section_id is not None and str(st.section_id) in mine}
+        links = [link for link in links if str(link.student_id) in seen]
     name_of = {str(s.id): f"{s.first_name} {s.last_name or ''}".strip() for s in students}
     section_of = {str(s.id): (str(s.section_id) if s.section_id else None) for s in students}
     links_by_guardian: dict[str, list] = {}
@@ -2028,7 +2091,7 @@ async def child_exam_result(
 @router.get("/students/{student_id}/guardians", response_model=list[GuardianOut])
 async def student_guardians(
     student_id: str,
-    _: Principal = Depends(_student_read),
+    principal: Principal = Depends(_student_read),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[GuardianOut]:
     """The guardians (parents) linked to one student — for the profile view.
@@ -2037,7 +2100,16 @@ async def student_guardians(
     the one the roster names as the child's parent: an unordered read let the
     same student's primary contact change between two screens (and between two
     loads of the same screen) when a family has more than one guardian on file.
+
+    Scoped like ``get_student``: a teacher reads the families of the classes
+    they teach. This read was left open while the student's own record was
+    closed, so any teacher could still collect every family's names, phone
+    numbers, e-mail and address one student id at a time.
     """
+    student = await StudentRepository(db).get(student_id)
+    if student is None:
+        raise NotFoundError("Student not found")
+    await assert_section_in_scope(student.section_id, principal, db, what="student's class")
     links = await StudentGuardianRepository(db).list_all(student_id=student_id)
     grepo = GuardianRepository(db)
     pairs: list[tuple[bool, object, GuardianOut]] = []
@@ -2119,6 +2191,7 @@ async def add_guardian(
         raise NotFoundError("Student not found")
     school_id = active_school_id(principal)
     data = body.model_dump()
+    data["user_id"] = await member_login(db, data.get("user_id"), school_id)
     is_primary = data.pop("is_primary", True)
     guardians = GuardianRepository(db)
     # Siblings share a parent. Adding the same mother for a second child used to
@@ -2152,13 +2225,20 @@ async def add_guardian(
 async def update_guardian(
     guardian_id: str,
     body: GuardianUpdate,
-    _: Principal = Depends(_student_edit),
+    principal: Principal = Depends(_student_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> GuardianOut:
-    """Update guardian fields — notably link a `user_id` to grant Parent Portal access."""
+    """Update guardian fields — notably link a `user_id` to grant Parent Portal access.
+
+    The login linked must already be a member of this school (see
+    ``app.school_logins.member_login``); clearing it is always allowed.
+    """
     repo = GuardianRepository(db)
     row = await repo.get(guardian_id)
     if row is None:
         raise NotFoundError("Guardian not found")
-    await repo.update(row, **body.model_dump(exclude_unset=True))
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("user_id"):
+        changes["user_id"] = await member_login(db, changes["user_id"], active_school_id(principal))
+    await repo.update(row, **changes)
     return GuardianOut.model_validate(_ser(row))

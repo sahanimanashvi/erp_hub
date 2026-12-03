@@ -5,9 +5,11 @@ All under /api/cp, all super-admin only.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import uuid
 from datetime import date, datetime
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
@@ -78,9 +80,45 @@ class DeploymentCreated(BaseModel):
 
 
 def _check_url(url: str) -> str:
+    """A server address the cell key may be sent to.
+
+    Every call to a server carries its key (X-Cell-Key) and the acting super
+    admin's id and e-mail, so plain http is allowed only where the traffic
+    stays on the machine or a private network: loopback, a private-range IP
+    (10.x, 172.16-31.x, 192.168.x), or a single-label name such as a Docker or
+    Kubernetes service. A public address or a domain name must be https, or
+    the key crosses the internet readable.
+    """
     if not re.match(r"^https?://", url):
         raise ValidationError("The server address must start with http:// or https://")
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValidationError("The server address has no host name.")
+    if parsed.scheme == "http" and not _private_host(host):
+        raise ValidationError(
+            "Use https:// for a server reached over the network: its key is sent with "
+            "every call. Plain http:// is only for localhost, a private-network address "
+            "or an internal service name."
+        )
     return url.rstrip("/")
+
+
+def _private_host(host: str) -> bool:
+    if host == "localhost" or "." not in host and ":" not in host:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or any(ip in net for net in _PRIVATE_NETS if ip.version == net.version)
+
+
+# RFC 1918 and IPv6 unique-local: private networks proper. Not Python's wider
+# is_private, which also counts documentation and other reserved ranges.
+_PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+))
 
 
 async def _dep_out(db: AsyncSession, d: Deployment) -> DeploymentOut:

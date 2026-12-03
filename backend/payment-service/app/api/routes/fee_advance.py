@@ -56,12 +56,18 @@ def _active(rule: dict) -> tuple[bool, str]:
     return True, ""
 
 
-async def _eligible(db: AsyncSession, student_id: str, rule: dict) -> list[Invoice]:
+async def _eligible(db: AsyncSession, student_id: str, rule: dict, *, lock: bool = False) -> list[Invoice]:
+    """The student's unpaid, not-yet-due instalments. ``lock`` (when paying)
+    holds those rows: a second submit waits, then finds them paid and is
+    refused, instead of discounting and receipting the same instalments twice."""
     today = date_cls.today()
-    rows = list((await db.execute(
+    stmt = (
         select(Invoice).where(Invoice.student_id == student_id, Invoice.status.in_(("pending", "unpaid")), Invoice.amount_paid == 0)
         .order_by(Invoice.due_date)
-    )).scalars())
+    )
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    rows = list((await db.execute(stmt)).scalars())
     heads = [h.strip().lower() for h in (rule.get("heads") or []) if str(h).strip()]
     out = []
     for inv in rows:
@@ -102,7 +108,7 @@ async def pay_in_advance(student_id: str, body: AdvancePayIn, principal: Princip
     if not ok:
         raise ValidationError(why)
     pct = Decimal(str(rule["percent"]))
-    eligible = {str(i.id): i for i in await _eligible(db, student_id, rule)}
+    eligible = {str(i.id): i for i in await _eligible(db, student_id, rule, lock=True)}
     chosen = list(dict.fromkeys(body.invoice_ids))
     missing = [i for i in chosen if i not in eligible]
     if missing:

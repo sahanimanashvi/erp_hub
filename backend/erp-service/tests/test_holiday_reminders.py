@@ -25,6 +25,8 @@ from skolar_common import holiday_reminders as hr  # noqa: E402
 
 SCHOOL = "11111111-1111-1111-1111-111111111111"
 HOLIDAY_ID = "22222222-2222-2222-2222-222222222222"
+TEACHER = "33333333-3333-3333-3333-333333333333"
+STUDENT = "44444444-4444-4444-4444-444444444444"
 
 
 class _Row:
@@ -56,6 +58,9 @@ class _StubSession:
             return _Result(self.due if params["on_date"] == self.due_date else [])
         if "FROM notifications" in sql:
             return _Result([_Row(x=1)] if self.already_sent else [])
+        if "FROM memberships" in sql and ":ids" in sql:
+            # notify_users' check that each recipient belongs to the school.
+            return _Result([_Row(uid=u) for u in params["ids"] if u in self.members])
         if "FROM memberships" in sql:
             self.roles_asked = params["roles"]
             return _Result([_Row(user_id=u) for u in self.members])
@@ -82,14 +87,14 @@ def test_reminds_three_days_ahead(monkeypatch):
     s = _StubSession(
         due=[_Row(id=HOLIDAY_ID, school_id=SCHOOL,
                   data={"name": "Diwali Holiday", "date": "2026-08-21", "type": "Public Holiday"})],
-        already_sent=False, members=["u-teacher", "u-student"],
+        already_sent=False, members=[TEACHER, STUDENT],
     )
     s.due_date = "2026-08-21"          # exactly today + 3
     monkeypatch.setattr(hr, "tenant_session", _factory(s))
     written = asyncio.run(hr.send_due_reminders(object(), days_ahead=3, today=today))
 
     assert written == 2, written
-    assert {n["uid"] for n in s.notified} == {"u-teacher", "u-student"}
+    assert {n["uid"] for n in s.notified} == {TEACHER, STUDENT}
     assert s.notified[0]["title"] == "Diwali Holiday is in 3 days", s.notified[0]["title"]
     assert s.notified[0]["kind"] == hr.REMINDER_KIND
 
@@ -98,7 +103,7 @@ def test_targets_the_right_day_only(monkeypatch):
     """A holiday four days out is not due when the window is three."""
     today = date(2026, 8, 18)
     s = _StubSession(due=[_Row(id=HOLIDAY_ID, school_id=SCHOOL, data={"name": "X", "date": "2026-08-22"})],
-                     already_sent=False, members=["u1"])
+                     already_sent=False, members=[TEACHER])
     s.due_date = "2026-08-22"          # query asks for the 21st, stub answers []
     monkeypatch.setattr(hr, "tenant_session", _factory(s))
     assert asyncio.run(hr.send_due_reminders(object(), days_ahead=3, today=today)) == 0
@@ -110,7 +115,7 @@ def test_does_not_resend(monkeypatch):
     today = date(2026, 8, 18)
     s = _StubSession(
         due=[_Row(id=HOLIDAY_ID, school_id=SCHOOL, data={"name": "Diwali", "date": "2026-08-21"})],
-        already_sent=True, members=["u1", "u2"],
+        already_sent=True, members=[TEACHER, STUDENT],
     )
     s.due_date = "2026-08-21"
     monkeypatch.setattr(hr, "tenant_session", _factory(s))
@@ -121,7 +126,7 @@ def test_does_not_resend(monkeypatch):
 def test_only_staff_and_students(monkeypatch):
     today = date(2026, 8, 18)
     s = _StubSession(due=[_Row(id=HOLIDAY_ID, school_id=SCHOOL, data={"name": "D", "date": "2026-08-21"})],
-                     already_sent=False, members=["u1"])
+                     already_sent=False, members=[TEACHER])
     s.due_date = "2026-08-21"
     monkeypatch.setattr(hr, "tenant_session", _factory(s))
     asyncio.run(hr.send_due_reminders(object(), days_ahead=3, today=today))
@@ -132,7 +137,7 @@ def test_only_staff_and_students(monkeypatch):
 def test_tomorrow_reads_naturally(monkeypatch):
     today = date(2026, 8, 18)
     s = _StubSession(due=[_Row(id=HOLIDAY_ID, school_id=SCHOOL, data={"name": "Christmas", "date": "2026-08-19"})],
-                     already_sent=False, members=["u1"])
+                     already_sent=False, members=[TEACHER])
     s.due_date = "2026-08-19"
     monkeypatch.setattr(hr, "tenant_session", _factory(s))
     asyncio.run(hr.send_due_reminders(object(), days_ahead=1, today=today))

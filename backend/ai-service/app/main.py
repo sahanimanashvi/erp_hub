@@ -11,7 +11,7 @@ otherwise, so every endpoint works in a live demo. All data is RLS-scoped.
 import logging
 
 from skolar_common.app_factory import create_app
-from skolar_common.database import create_engine, create_session_factory
+from skolar_common.database import create_engine, create_session_factory, enter_platform_scope
 from skolar_common.health import build_health_router
 from skolar_common.redis import create_redis
 
@@ -59,12 +59,10 @@ async def _record_usage(**row) -> None:
     is service-internal accounting, not a tenant request, and it must not depend
     on (or hold open) the caller's transaction — a request that fails after the
     model was billed still has to leave a record of the spend."""
-    from sqlalchemy import text as _text
-
     from app.models import AiUsage
 
     async with session_factory() as s:
-        await s.execute(_text("SET LOCAL app.bypass_rls = \'on\'"))
+        await enter_platform_scope(s)
         s.add(AiUsage(**row))
         await s.commit()
 
@@ -74,13 +72,12 @@ async def _spent_this_month(school_id: str) -> int:
     from datetime import datetime
 
     from sqlalchemy import func, select
-    from sqlalchemy import text as _text
 
     from app.models import AiUsage
 
     start = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     async with session_factory() as s:
-        await s.execute(_text("SET LOCAL app.bypass_rls = \'on\'"))
+        await enter_platform_scope(s)
         return int(
             await s.scalar(
                 select(func.coalesce(func.sum(AiUsage.cost_micros), 0)).where(

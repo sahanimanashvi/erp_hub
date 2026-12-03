@@ -128,7 +128,8 @@ export interface ParentLoginCreated {
   guardian_id: string;
   guardian_name: string;
   username: string;
-  password: string;
+  /** Null when an existing login was linked: its owner keeps their own password. */
+  password: string | null;
   existed: boolean;
 }
 
@@ -137,7 +138,8 @@ export interface StudentLoginCreated {
   student_id: string;
   student_name: string;
   username: string;
-  password: string;
+  /** Null when an existing login was linked: its owner keeps their own password. */
+  password: string | null;
   existed: boolean;
 }
 

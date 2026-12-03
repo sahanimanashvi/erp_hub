@@ -123,12 +123,48 @@ const PORTALS = [
 // origin only, so no other site can frame them any more than before.
 const FRAMED_BY_SELF = new Set(["/app"]);
 
+/**
+ * script-src for the portals, and why it is not stricter.
+ *
+ * The portals keep the access token in localStorage, so a script injected into
+ * a portal page can read it. The strict policy — `script-src 'nonce-…'
+ * 'strict-dynamic'` — needs a fresh nonce per request: a middleware that sets
+ * it, and every portal page rendered dynamically so Next can stamp the nonce on
+ * its inline `self.__next_f.push(…)` bootstrap scripts. That is a rendering
+ * change across every portal, not a header, so it is not done here. Without a
+ * nonce Next's inline scripts need 'unsafe-inline', and this is the narrowest
+ * policy that leaves the portals working:
+ *
+ *  - 'self' + 'unsafe-inline' (Next's bootstrap). No other origin, so an
+ *    injection cannot pull in `<script src="//evil/x.js">`.
+ *  - no 'unsafe-eval' outside `next dev` (React Refresh needs it there).
+ *  - script-src-attr 'none': no inline event-handler ATTRIBUTES at all
+ *    (`<img src=x onerror=…>`, the usual payload once markup is injected).
+ *    React never emits them — it attaches listeners itself — so nothing of ours
+ *    breaks. Browsers without script-src-attr fall back to script-src.
+ *  - the parent portal also loads Razorpay's checkout script (lib/pay.ts).
+ *
+ * The real fix for the reported XSS is elsewhere (values escaped on the server;
+ * server-rendered documents shown in sandboxed, script-less frames); this is
+ * the second line. connect-src / img-src are left open: the portals talk to
+ * Jitsi, Razorpay and image hosts, and closing them needs a tested inventory.
+ */
+const DEV = process.env.NODE_ENV !== "production";
+const SCRIPT_EXTRA = { "/parent": ["https://checkout.razorpay.com", "https://*.razorpay.com"] };
+
 function portalHeaders() {
-  const csp = (ancestors) => [`frame-ancestors ${ancestors}`, "base-uri 'self'", "object-src 'none'", "form-action 'self'"].join("; ");
+  const csp = (path, ancestors) => [
+    `frame-ancestors ${ancestors}`,
+    "base-uri 'self'",
+    "object-src 'none'",
+    "form-action 'self'",
+    ["script-src 'self' 'unsafe-inline'", ...(DEV ? ["'unsafe-eval'"] : []), ...(SCRIPT_EXTRA[path] ?? [])].join(" "),
+    "script-src-attr 'none'",
+  ].join("; ");
   return PORTALS.map(([path, permissions]) => ({
     source: `${path}/:path*`,
     headers: [
-      { key: "Content-Security-Policy", value: csp(FRAMED_BY_SELF.has(path) ? "'self'" : "'none'") },
+      { key: "Content-Security-Policy", value: csp(path, FRAMED_BY_SELF.has(path) ? "'self'" : "'none'") },
       { key: "X-Frame-Options", value: FRAMED_BY_SELF.has(path) ? "SAMEORIGIN" : "DENY" },
       { key: "X-Content-Type-Options", value: "nosniff" },
       { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

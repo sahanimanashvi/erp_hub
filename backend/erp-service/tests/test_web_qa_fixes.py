@@ -68,16 +68,18 @@ def test_the_family_address_is_never_quietly_adopted():
 def test_a_generated_address_is_one_the_validator_accepts(module):
     """`.local` is a reserved name and auth's address validator refuses it, so
     the branch for a person with no e-mail — most pupils — could never create
-    an account at all."""
-    code = [
-        line for line in inspect.getsource(module).splitlines()
-        if not line.lstrip().startswith("#")
-    ]
-    generated = [line for line in code if "email = f\"" in line]
-    assert generated, "the no-address branch must still generate one"
-    for line in generated:
-        assert ".local" not in line, line
-        assert "skolarbot.com" in line, line
+    an account at all.
+
+    Both routes now make the address in one place (app/school_logins.py), which
+    also puts the school in it so two schools' pupil 1001 never share a login
+    (tests/test_security_school_logins.py)."""
+    from app import school_logins
+
+    assert "made_up_address(" in inspect.getsource(module)
+    kind = "student" if module is student_logins else "parent"
+    address = school_logins.made_up_address(kind, "1001", "6f1c2d3e-0000-0000-0000-000000000000")
+    assert not address.endswith(".local")
+    assert address.endswith("skolarbot.com")
 
 
 # ── W-03 — the admission-fee invoice was addressed to the principal ─────────

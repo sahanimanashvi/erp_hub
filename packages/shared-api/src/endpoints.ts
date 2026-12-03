@@ -2432,7 +2432,10 @@ export const api = {
   // `password` lets the Add Employee form choose (or generate) the credential;
   // omitted, the server generates a readable temporary one.
   provisionMemberLogin: (body: { email: string; full_name?: string; role?: string; password?: string }) =>
-    apiFetch<{ user_id: string; email: string; role: string; temp_password: string; emailed: boolean; existed: boolean }>(
+    // temp_password is null (password_set false) when the email already had a
+    // login — someone at another school, say: it joins this school with the
+    // password its owner uses, which this school may not change.
+    apiFetch<{ user_id: string; email: string; role: string; temp_password: string | null; password_set: boolean; emailed: boolean; existed: boolean }>(
       "/api/tenancy/schools/me/members", { method: "POST", body: JSON.stringify(body) },
     ),
   // Issue a new password for an existing member of the caller's school and get it

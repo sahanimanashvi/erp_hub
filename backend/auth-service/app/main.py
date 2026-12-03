@@ -43,4 +43,5 @@ app.include_router(internal.router)
 
 @app.get("/", tags=["meta"])
 async def root() -> dict:
-    return {"service": settings.service_name, "status": "running", "docs": "/docs"}
+    # None in production unless ENABLE_API_DOCS=1 (skolar_common.app_factory).
+    return {"service": settings.service_name, "status": "running", "docs": app.docs_url}

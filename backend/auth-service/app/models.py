@@ -45,6 +45,14 @@ class User(TimestampMixin, Base):
     # "local" | "google" | "microsoft" — how the account was first created.
     auth_provider: Mapped[str] = mapped_column(String(32), default="local", nullable=False)
 
+    # The school that issued this login, if a school did. Only that school may
+    # reset its password, change its email or delete it, and only while the
+    # login is used at no other school (app/login_owner.py). Null for self
+    # sign-ups, OAuth logins and platform admins.
+    managed_by_school_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, index=True
+    )
+
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )

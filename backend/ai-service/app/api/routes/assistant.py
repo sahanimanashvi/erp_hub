@@ -24,7 +24,7 @@ the money it exists to save.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from skolar_common.rbac import Principal
+from skolar_common.rbac import Principal, Role
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +54,33 @@ router = APIRouter(prefix="/api/ai", tags=["assistant"])
 _settings = get_settings()
 
 
+# The personas each role may ask as. The persona picks the tool set, and most
+# tools read the school's records with no role check of their own (only
+# post_announcement checks a permission), so the persona was the access
+# decision, and it came from the request body: a parent or a student who sent
+# "principal" was given class rosters, fee defaulters, staff attendance and
+# leave, and "platform" read the platform's admin activity log. Now the role
+# decides; a persona the role may not use falls back to the role's own.
+_ROLE_PERSONAS: dict[Role, tuple[str, ...]] = {
+    Role.SUPERADMIN: ("admin", "platform", "principal", "teacher", "parent", "student"),
+    Role.PRINCIPAL: ("principal", "admin"),
+    # Every employee asks as the staff portal does.
+    Role.TEACHER: ("teacher",),
+    Role.ACCOUNTANT: ("teacher",),
+    Role.HR: ("teacher",),
+    Role.STAFF: ("teacher",),
+    Role.PARENT: ("parent",),
+    Role.STUDENT: ("student",),
+}
+
+
+def persona_for(principal: Principal, requested: str | None) -> str:
+    """The persona this caller gets: the one asked for if their role may use
+    it, else their role's own (anyone else: student, the narrowest)."""
+    allowed = _ROLE_PERSONAS.get(principal.role, ("student",))
+    return requested if requested in allowed and requested in PERSONAS else allowed[0]
+
+
 def _identity(request: Request, principal: Principal) -> trial.Identity:
     return trial.identity_of(
         request, principal,
@@ -70,7 +97,7 @@ async def ask(
     governor: Governor = Depends(get_governor),
     provider: LLMProvider = Depends(get_provider),
 ) -> AssistantAnswer:
-    persona = body.persona if body.persona in PERSONAS else "student"
+    persona = persona_for(principal, body.persona)
     use_sdk = _settings.ai_assistant_engine == "claude-agent-sdk"
     # A super admin with no school selected is the platform operator, and that is
     # the portal's DEFAULT state. Refusing them ("No active school context") made
@@ -240,7 +267,7 @@ async def quota(
     The widget calls this when it opens, so the counter is on screen before the
     first question rather than appearing only after an answer comes back.
     """
-    persona = persona if persona in PERSONAS else "student"
+    persona = persona_for(principal, persona)
     who = _identity(request, principal)
     school_id = active_school_id(principal)
     limit = school_policy.trial_limit(await school_policy.load(db, school_id),
@@ -288,7 +315,7 @@ async def lead(
     refuse every lead the feature exists to collect.
     """
     who = _identity(request, principal)
-    persona = body.persona if body.persona in PERSONAS else "student"
+    persona = persona_for(principal, body.persona)
     db.add(AiUpgradeLead(
         school_id=active_school_id(principal),
         identity=who.key,

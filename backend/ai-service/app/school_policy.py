@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from skolar_common.ai_features import FEATURE_GROUPS, group_of
+from skolar_common.database import enter_platform_scope
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -125,7 +126,7 @@ def checker(session_factory: async_sessionmaker[AsyncSession], *, enforce_tokens
         if not school_id:
             return None
         async with session_factory() as s:
-            await s.execute(text("SET LOCAL app.bypass_rls = 'on'"))
+            await enter_platform_scope(s)
             policy = await load(s, school_id)
             if not policy:
                 return refusal(None, feature)

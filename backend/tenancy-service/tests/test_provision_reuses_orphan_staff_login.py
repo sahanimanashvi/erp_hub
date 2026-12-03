@@ -31,17 +31,19 @@ class _DB:
 
 @pytest.fixture
 def wired(monkeypatch):
-    state = {"membership": None, "created": [], "password_set": []}
+    state = {"membership": None, "created": [], "password_set": [], "existed": True, "set_kw": []}
 
     class _Auth:
         def __init__(self, _settings):
             pass
 
-        async def create_user(self, *, email, password, full_name):
-            return {"id": str(state["user_id"]), "existed": True}
+        async def create_user(self, *, email, password, full_name, school_id=None):
+            state["create_school"] = school_id
+            return {"id": str(state["user_id"]), "existed": state["existed"]}
 
-        async def set_password(self, *, email, password, **_kw):
+        async def set_password(self, *, email, password, **kw):
             state["password_set"].append(password)
+            state["set_kw"].append(kw)
             return True
 
     class _Members:
@@ -99,3 +101,32 @@ async def test_a_family_login_is_never_taken_over(wired, role):
     with pytest.raises(AppError, match="already exists"):
         await routes.provision_member(_body(), PRINCIPAL, _DB(staff_claims=False))
     assert wired["password_set"] == []
+
+
+# --- one school's login never handed to another (security review, shared logins) ---
+
+async def test_an_existing_login_from_elsewhere_joins_without_its_password_changed(wired):
+    """A teacher who also works at another school (or any login whose email is
+    typed here) joins this school with their own password. It used to be reset
+    and emailed — handing this school that person's account everywhere."""
+    wired["membership"] = None   # not a member here yet
+    wired["existed"] = True      # but the login exists (another school's)
+    out = await routes.provision_member(_body("Typed@1234"), PRINCIPAL, _DB(staff_claims=False))
+    assert wired["password_set"] == []
+    assert out["password_set"] is False
+    assert out["temp_password"] is None
+    assert wired["created"] and wired["created"][0]["role"] == "teacher"
+
+
+async def test_a_new_login_is_issued_by_this_school_and_its_password_set_as_this_school(wired):
+    wired["membership"] = None
+    wired["existed"] = False
+    out = await routes.provision_member(_body("Typed@1234"), PRINCIPAL, _DB(staff_claims=False))
+    assert wired["create_school"] == str(SCHOOL)
+    assert wired["password_set"] == ["Typed@1234"]
+    # Named by id, on behalf of this school (never "platform"): auth checks ownership.
+    kw = wired["set_kw"][0]
+    assert kw["user_id"] == str(wired["user_id"])
+    assert kw["school_id"] == str(SCHOOL)
+    assert not kw.get("platform")
+    assert out["temp_password"] == "Typed@1234"

@@ -2,6 +2,7 @@
 #
 # Seed the demo school into a database, in dependency order:
 #   1. login accounts  — the school and every portal's demo sign-in   [seed_login_accounts.py]
+#                        (never resets or promotes a platform admin; see its docstring)
 #   2. demo school     — Green Valley's current session: classes,
 #                        roster, staff, timetable, demo logins          [demo_school.py]
 #   3. history         — everything dated, 2024-25 to today: student

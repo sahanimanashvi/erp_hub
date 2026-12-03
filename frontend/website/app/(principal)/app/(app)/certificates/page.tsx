@@ -28,6 +28,7 @@ import { ConfirmModal, ModalShell, Toast, useToast, downloadCsv } from "@princip
 import { useAuth } from "@principal/lib/auth";
 import { PageTitle } from "@principal/components/shell/PageTitle";
 import { compareClasses } from "@principal/lib/class-order";
+import { DOCUMENT_SANDBOX, inertDocumentHtml, printDocument } from "@/lib/safe-document";
 
 const inp =
   "w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-ink-800 outline-none placeholder:text-slate-400 focus:border-brand-500 focus:ring-2 focus:ring-brand-100";
@@ -639,14 +640,11 @@ function CertificatePreview({ cert, schoolName, onClose }: { cert: Certificate; 
 
   function print() {
     if (!html) return;
-    const w = window.open("", "_blank", "width=840,height=1100");
-    if (!w) return;
     // The rendered document is a whole page: it carries its own @page size,
-    // margins and styles from the template, so it is written out as-is.
-    w.document.write(html);
-    w.document.close();
-    w.focus();
-    setTimeout(() => w.print(), 350);
+    // margins and styles from the template. Printed from a hidden script-less
+    // frame, never written into a same-origin window: it has a student's and a
+    // guardian's names in it, which can come from the public enquiry form.
+    printDocument(html);
   }
 
   return (
@@ -664,7 +662,9 @@ function CertificatePreview({ cert, schoolName, onClose }: { cert: Certificate; 
           ) : (
             <iframe
               title={`${TYPE_LABEL[cert.cert_type]} — ${cert.student_name}`}
-              srcDoc={html}
+              // Nothing allowed: no script in the document can run in this session.
+              sandbox={DOCUMENT_SANDBOX}
+              srcDoc={inertDocumentHtml(html)}
               className="mx-auto h-[70vh] w-full rounded-lg bg-white shadow-sm"
             />
           )}

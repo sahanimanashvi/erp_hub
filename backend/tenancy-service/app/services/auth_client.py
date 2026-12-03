@@ -7,9 +7,30 @@ with the shared internal-service token (never a user token).
 from __future__ import annotations
 
 import httpx
-from skolar_common.exceptions import NotFoundError
+from skolar_common.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 from app.settings import TenancySettings
+
+
+def _raise_for(resp: httpx.Response, *, missing: str) -> None:
+    """Turn auth-service's refusals into the same errors here, with its message.
+
+    A refusal from app/login_owner.py (403) must reach the person as a reason
+    ("this login is also used at another school"), not as a 500.
+    """
+    if resp.status_code < 400:
+        return
+    try:
+        message = (resp.json().get("error") or {}).get("message")
+    except ValueError:
+        message = None
+    if resp.status_code == 404:
+        raise NotFoundError(missing)
+    if resp.status_code == 403:
+        raise ForbiddenError(message or "This login can't be changed from here.")
+    if resp.status_code == 409:
+        raise ConflictError(message or "The login changed; reload and try again.")
+    resp.raise_for_status()
 
 
 class AuthClient:
@@ -50,19 +71,25 @@ class AuthClient:
         except (httpx.HTTPError, ValueError):
             return {}
 
-    async def create_user(self, *, email: str, password: str, full_name: str | None) -> dict:
+    async def create_user(
+        self, *, email: str, password: str, full_name: str | None,
+        school_id: str | None = None,
+    ) -> dict:
         """Provision a login (idempotent). Returns {"id", "existed"}.
 
         ``existed`` is True when a login already existed for this email — the
         password is NOT changed in that case, so callers can detect duplicates.
+        ``school_id`` is the school issuing a NEW login: only it may later reset
+        or remove that login. Omit it only for a platform-issued login.
         """
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
                 f"{self.base}/internal/users",
-                json={"email": email, "password": password, "full_name": full_name},
+                json={"email": email, "password": password, "full_name": full_name,
+                      "school_id": str(school_id) if school_id else None},
                 headers={"X-Internal-Token": self.token},
             )
-        resp.raise_for_status()
+        _raise_for(resp, missing=f"No user found with email {email}")
         data = resp.json()
         return {"id": data["id"], "existed": bool(data.get("existed"))}
 
@@ -70,23 +97,29 @@ class AuthClient:
         self, *, email: str, password: str,
         email_credentials: bool = False, school_name: str | None = None,
         role: str | None = None,
+        school_id: str | None = None, platform: bool = False,
+        user_id: str | None = None,
     ) -> bool:
         """Reset an existing login's password, optionally emailing the new password.
 
-        Returns whether the credential email was actually delivered. 404s if no
-        such user exists.
+        Say on whose behalf: ``school_id`` for a school's own staff, or
+        ``platform=True`` from a super-admin route. auth-service refuses (403)
+        a login the school did not issue, one shared with another school, and
+        any platform admin's — see auth-service app/login_owner.py.
+
+        Returns whether the credential email was actually delivered.
         """
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(
                 f"{self.base}/internal/users/set-password",
                 json={
-                    "email": email, "password": password,
+                    "email": email, "user_id": user_id, "password": password,
                     "email_credentials": email_credentials, "school_name": school_name,
                     "role": role,
+                    "school_id": str(school_id) if school_id else None,
+                    "platform": platform,
                 },
                 headers={"X-Internal-Token": self.token},
             )
-        if resp.status_code == 404:
-            raise NotFoundError(f"No user found with email {email}")
-        resp.raise_for_status()
+        _raise_for(resp, missing=f"No user found with email {email}")
         return bool(resp.json().get("emailed"))

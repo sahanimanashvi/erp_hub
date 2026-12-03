@@ -87,7 +87,9 @@ _UPSERT = text("""
            updated_at = now()
 """)
 
-_DELETE = text("DELETE FROM device_tokens WHERE token = :token")
+# Only the caller's own: a token is the handset's address, and one user must not
+# be able to unhook another's phone from their notifications.
+_DELETE = text("DELETE FROM device_tokens WHERE token = :token AND user_id = CAST(:uid AS uuid)")
 _FOR_USERS = text(
     "SELECT token FROM device_tokens WHERE user_id = ANY(:uids)"
 )
@@ -102,10 +104,12 @@ async def register(db: AsyncSession, *, token: str, user_id, school_id, platform
     })
 
 
-async def unregister(db: AsyncSession, *, token: str) -> None:
+async def unregister(db: AsyncSession, *, token: str, user_id) -> None:
     """Called on sign-out, so the next person on this handset is not sent
-    somebody else's notifications."""
-    await db.execute(_DELETE, {"token": token})
+    somebody else's notifications. Removes the token only while it is the
+    signing-out user's: if someone else has since signed in on the handset, it
+    is theirs now and stays."""
+    await db.execute(_DELETE, {"token": token, "uid": str(user_id)})
 
 
 async def tokens_for(db: AsyncSession, user_ids: list[str]) -> list[str]:

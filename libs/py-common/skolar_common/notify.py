@@ -27,6 +27,35 @@ _INSERT = text(
     "VALUES (:sid, :uid, :kind, :title, :body, :ref)"
 )
 
+# Which of these people belong to the school. A notice is the school's, so it
+# reaches the school's own people only (see _members_only).
+_MEMBERS = text(
+    "SELECT DISTINCT user_id::text AS uid FROM memberships "
+    "WHERE school_id = CAST(:sid AS uuid) AND user_id = ANY(CAST(:ids AS uuid[]))"
+)
+
+
+async def _members_only(db: AsyncSession, school_id, user_ids: list[str]) -> set[str]:
+    """The ones among ``user_ids`` with a membership at ``school_id``.
+
+    notify_users trusted its list. Recipients are worked out by each sender
+    (a staff record's login, a guardian's, a class's students), and a login id
+    that did not belong to the school (linked by mistake, or by a request that
+    named another school's user) was sent the school's notice on every
+    channel: a bell item they could not see, but also e-mail, SMS and a push to
+    their phone. Fails closed: if this cannot be read, nobody is notified.
+    """
+    if not user_ids:
+        return set()
+    try:
+        async with db.begin_nested():
+            rows = (await db.execute(_MEMBERS, {"sid": str(school_id), "ids": user_ids})).all()
+    except Exception:  # noqa: BLE001 — a notice must never break its trigger
+        log.exception("notification recipient check failed; nobody notified")
+        return set()
+    return {str(r.uid) for r in rows}
+
+
 # A recipient's own switches. Parent > Settings > Notification Preferences saves
 # "notify.<category>.<channel>" (channel app, email or sms) in the per-user
 # "parent-portal" document (user_preferences); false turns that channel off for
@@ -73,6 +102,17 @@ async def muted_for(db: AsyncSession, user_ids: list[str], kind: str) -> dict[st
     return muted
 
 
+def _uid(value) -> str | None:
+    """A user id in canonical form, or None for anything that is not one (an
+    id that is not a UUID would fail the whole batch's insert)."""
+    if value is None:
+        return None
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        return None
+
+
 async def notify_users(
     db: AsyncSession,
     *,
@@ -101,14 +141,12 @@ async def notify_users(
     only when an SMS gateway is configured; with no enabled template for it the
     SMS is the title and body, as before.
     """
-    exclude_s = str(exclude) if exclude else None
+    exclude_s = _uid(exclude)
     seen: set[str] = set()
     rows: list[dict] = []
     for uid in user_ids:
-        if uid is None:
-            continue
-        s = str(uid)
-        if s == exclude_s or s in seen:
+        s = _uid(uid)
+        if s is None or s == exclude_s or s in seen:
             continue
         seen.add(s)
         rows.append({
@@ -121,6 +159,14 @@ async def notify_users(
         })
     if not rows:
         return 0
+    members = await _members_only(db, school_id, sorted(seen))
+    if len(members) < len(seen):
+        log.warning("notice %s: %d recipient(s) are not members of school %s; skipped",
+                    kind, len(seen - members), school_id)
+        seen &= members
+        rows = [r for r in rows if r["uid"] in seen]
+        if not rows:
+            return 0
     # The bell and push follow the "app" switch; email and SMS their own.
     muted = await muted_for(db, list(seen), kind)
     rows = [r for r in rows if r["uid"] not in muted["app"]]

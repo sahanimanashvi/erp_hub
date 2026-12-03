@@ -18,10 +18,16 @@ network — ``http://localhost:8000`` is every other school's data, and
 ``169.254.169.254`` is the cloud metadata endpoint. ``_safe_url`` resolves the
 host first and refuses anything that lands on a private, loopback, link-local,
 reserved or multicast address, on any port but 80 and 443, on any scheme but
-http(s). It is resolve-then-connect rather than connect-to-the-checked-address,
-so a determined DNS-rebinding attack could still slip between the two; closing
-that needs a pinned-IP transport, and is worth doing before this faces the
-public internet.
+http(s). Redirects are NOT followed by the client: the check used to run on the
+first URL only, and ``follow_redirects=True`` then took a public page's
+``302 Location: http://169.254.169.254/`` straight to the metadata endpoint and
+returned its body. ``_get`` now follows each hop itself, re-running the whole
+check (scheme, port, fresh DNS resolution, every address) on every hop, with a
+hop limit — and so does every other request here (robots.txt, sitemaps). After
+a response arrives, the address the socket actually connected to is checked as
+well, so a DNS answer that changed between the check and the connect (rebinding)
+gets nothing back; the request itself still went out, which only a pinned-IP
+transport would stop.
 
 *What comes back.* Fetched HTML is a stranger's text, and some of it will be
 written to look like instructions. It is handed to the model as data, inside a
@@ -193,22 +199,54 @@ def _safe_url(raw: str) -> str:
         raise SiteReadError(f"Only http and https addresses can be read, not {parts.scheme!r}.")
     if not parts.hostname:
         raise SiteReadError("That address has no host in it.")
-    port = parts.port or (443 if parts.scheme == "https" else 80)
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError as exc:
+        raise SiteReadError("That address has an invalid port in it.") from exc
     if port not in (80, 443):
         raise SiteReadError("Only the standard web ports (80 and 443) can be read.")
     try:
         infos = socket.getaddrinfo(parts.hostname, port, proto=socket.IPPROTO_TCP)
-    except socket.gaierror as exc:
+    except (socket.gaierror, UnicodeError, ValueError) as exc:
         raise SiteReadError(f"That address could not be found: {parts.hostname}") from exc
+    if not infos:
+        raise SiteReadError(f"That address could not be found: {parts.hostname}")
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
-            raise SiteReadError(
-                "That address points inside this server's own network, which "
-                "cannot be read. Give a public website address."
-            )
+        if _blocked_ip(info[4][0]):
+            raise SiteReadError(_INSIDE)
     return url
+
+
+_INSIDE = (
+    "That address points inside this server's own network, which "
+    "cannot be read. Give a public website address."
+)
+
+
+def _blocked_ip(raw: str) -> bool:
+    """True for any address that is not plainly on the public internet.
+
+    Private, loopback, link-local (169.254.169.254, the metadata endpoint, is
+    link-local), CGNAT, reserved, multicast and unspecified — in IPv4 and IPv6,
+    including an IPv4 address carried inside an IPv6 one (::ffff:127.0.0.1,
+    6to4, Teredo, NAT64), which is the usual way round a v4-only check.
+    """
+    try:
+        ip = ipaddress.ip_address(raw.split("%", 1)[0])
+    except ValueError:
+        return True
+    candidates = [ip]
+    if ip.version == 6:
+        for inner in (ip.ipv4_mapped, ip.sixtofour, (ip.teredo or (None, None))[1]):
+            if inner is not None:
+                candidates.append(inner)
+        if ip in ipaddress.ip_network("64:ff9b::/96"):
+            candidates.append(ipaddress.ip_address(int(ip) & 0xFFFFFFFF))
+    for one in candidates:
+        if (not one.is_global or one.is_private or one.is_loopback or one.is_link_local
+                or one.is_reserved or one.is_multicast or one.is_unspecified):
+            return True
+    return False
 
 
 def _looks_like_logo(attrs: dict) -> bool:
@@ -470,8 +508,34 @@ def _absolute(base: str):
     return go
 
 
-async def _get(http: httpx.AsyncClient, url: str) -> httpx.Response:
-    """Fetch a URL, asking a second time as a browser if the first is refused.
+#: Hops a fetch may take after the first request. http→https, apex→www and one
+#: CMS redirect is three; more than this is a loop or someone being clever.
+MAX_REDIRECTS = 5
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+
+
+def _check_peer(resp: httpx.Response) -> None:
+    """Refuse a response whose socket ended up on a private address.
+
+    ``_safe_url`` resolves the name and refuses a private answer, but the
+    connection makes its own lookup a moment later; a name that answered
+    "public" to the first and "127.0.0.1" to the second (DNS rebinding) would
+    otherwise be read. Best effort: a transport that does not report its peer
+    (a test's MockTransport) is not refused for that.
+    """
+    stream = resp.extensions.get("network_stream")
+    if stream is None:
+        return
+    try:
+        addr = stream.get_extra_info("server_addr")
+    except Exception:  # noqa: BLE001 — not every stream can say
+        return
+    if addr and _blocked_ip(str(addr[0])):
+        raise SiteReadError(_INSIDE)
+
+
+async def _get_once(http: httpx.AsyncClient, url: str) -> httpx.Response:
+    """One request to one already-checked URL, asking again as a browser if refused.
 
     The commonest way a migration dies at step one is a 403 from a firewall
     that decided the request was a robot — nothing is wrong with the address,
@@ -482,16 +546,37 @@ async def _get(http: httpx.AsyncClient, url: str) -> httpx.Response:
     JavaScript run; those still come back 403, and the caller says so.
     """
     try:
-        resp = await http.get(url)
+        resp = await http.get(url, follow_redirects=False)
     except httpx.HTTPError as exc:
         raise SiteReadError(f"That page could not be reached: {exc}") from exc
+    _check_peer(resp)
     if resp.status_code not in _REFUSED:
         return resp
     try:
-        second = await http.get(url, headers=BROWSER_HEADERS)
+        second = await http.get(url, headers=BROWSER_HEADERS, follow_redirects=False)
     except httpx.HTTPError:
         return resp  # The first answer was at least an answer; report that one.
+    _check_peer(second)
     return second if second.status_code < 400 else resp
+
+
+async def _get(http: httpx.AsyncClient, url: str) -> httpx.Response:
+    """Fetch a URL, following redirects ourselves and re-checking every hop.
+
+    Every hop's address goes through ``_safe_url`` again — scheme, port, a fresh
+    DNS lookup and every address it returns — so a public page cannot redirect
+    the server into its own network. At most ``MAX_REDIRECTS`` hops.
+    """
+    current = _safe_url(url)
+    for _hop in range(MAX_REDIRECTS + 1):
+        resp = await _get_once(http, current)
+        if resp.status_code not in _REDIRECTS:
+            return resp
+        location = resp.headers.get("location")
+        if not location:
+            return resp
+        current = _safe_url(urljoin(current, location.strip()))
+    raise SiteReadError("That address redirects too many times to be read.")
 
 
 def _refusal(status: int, what: str) -> str:
@@ -520,7 +605,8 @@ def _refusal(status: int, what: str) -> str:
 
 
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True, headers=HEADERS)
+    # follow_redirects=False on purpose: ``_get`` follows them, re-checking each hop.
+    return httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, headers=HEADERS)
 
 
 async def read_page(raw_url: str) -> dict:
@@ -730,12 +816,12 @@ async def _sitemap_urls(http: httpx.AsyncClient, root: str) -> list[str]:
     """
     candidates = [urljoin(root, p) for p in ("/sitemap.xml", "/sitemap_index.xml", "/sitemap-index.xml")]
     try:
-        robots = await http.get(urljoin(root, "/robots.txt"))
+        robots = await _get(http, urljoin(root, "/robots.txt"))
         if robots.status_code < 400:
             for line in robots.text.splitlines()[:200]:
                 if line.lower().startswith("sitemap:"):
                     candidates.insert(0, line.split(":", 1)[1].strip())
-    except httpx.HTTPError:
+    except (httpx.HTTPError, SiteReadError):
         pass
 
     urls: list[str] = []
@@ -749,8 +835,11 @@ async def _sitemap_urls(http: httpx.AsyncClient, root: str) -> list[str]:
             continue
         seen_maps.add(target)
         try:
-            resp = await http.get(target)
-        except httpx.HTTPError:
+            # Through _get, like every other request: a sitemap address comes
+            # from the site's own robots.txt or index, so it is as untrusted as
+            # any other URL the site hands us.
+            resp = await _get(http, target)
+        except (httpx.HTTPError, SiteReadError):
             continue
         if resp.status_code >= 400 or len(resp.content) > MAX_SITEMAP_BYTES:
             continue

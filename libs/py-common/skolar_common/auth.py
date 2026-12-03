@@ -20,6 +20,26 @@ from .security import TokenError, decode_token
 
 _bearer = HTTPBearer(auto_error=False)
 
+# The ``module.action`` keys pages and ``can_access`` use, and the Permission
+# each one is enforced as. The principal portal's usePermissions()
+# (frontend/website/portals/principal/lib/permissions.tsx) mirrors this map for
+# what it shows; keep the two in step.
+KEY_TO_PERMISSION: dict[str, Permission] = {
+    "students.view": Permission.STUDENT_READ,
+    "students.create": Permission.STUDENT_WRITE,
+    "students.edit": Permission.STUDENT_WRITE,
+    "staff.view": Permission.STAFF_READ,
+    "staff.create": Permission.STAFF_WRITE,
+    "staff.edit": Permission.STAFF_WRITE,
+    "users.view": Permission.USER_READ,
+    "exams.edit": Permission.LMS_MANAGE,
+    # The Reports engine: one permission for viewing, exporting and setting up
+    # schedules and saved reports, as the portal's Reports pages gate it.
+    "reports.view": Permission.ANALYTICS_VIEW,
+    "reports.export": Permission.ANALYTICS_VIEW,
+    "reports.configure": Permission.ANALYTICS_VIEW,
+}
+
 
 def principal_from_claims(claims: dict[str, Any]) -> Principal:
     """Build a Principal from verified access-token claims.
@@ -101,19 +121,33 @@ def build_auth(*, secret: str, algorithm: str) -> AuthDeps:
         return principal
 
     def can_access(permission: str, *, scoped: bool = True):
-        """Route guard for a fine-grained ``module.action`` permission.
+        """Route guard for a ``module.action`` key, enforced as the server
+        Permission it stands for (``KEY_TO_PERMISSION``).
 
-        Compat shim: the full record-scope RBAC (AccessContext / Principal.can)
-        isn't merged into this build, and access tokens here don't carry
-        per-permission claims. So this enforces identity + an active school
-        context (superadmin bypasses the school requirement) which keeps the
-        endpoint reachable and school-scoped via RLS. ``permission``/``scoped``
-        are accepted for call-site compatibility.
+        This used to check only that the caller had a school context and ignore
+        ``permission``, so every member of a school (parents and students
+        included) could run, export and schedule the school's reports. Now the
+        key must map to a Permission the caller holds (their role's, or what
+        their token's office grant adds); a super admin holds them all and needs
+        no school. A key with no mapping fails here, at import, rather than
+        letting everyone through. ``scoped`` is accepted for call-site
+        compatibility; record scope is RLS's job.
         """
+        try:
+            needed = KEY_TO_PERMISSION[permission]
+        except KeyError:
+            raise ValueError(
+                f"can_access({permission!r}): no Permission is mapped to this key "
+                "(skolar_common.auth.KEY_TO_PERMISSION)"
+            ) from None
 
         async def dep(principal: Principal = Depends(current_principal)) -> Principal:
-            if not principal.is_superadmin and not principal.has_tenant_context:
+            if principal.is_superadmin:
+                return principal
+            if not principal.has_tenant_context:
                 raise ForbiddenError("No active school context selected")
+            if not principal.has(needed):
+                raise ForbiddenError("Insufficient permissions")
             return principal
 
         return dep

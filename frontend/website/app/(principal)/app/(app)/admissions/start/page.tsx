@@ -246,7 +246,7 @@ export default function AddStudentPage() {
   const [custom, setCustom] = useState<CustomFieldValues>({});
   // Field-level messages from the API, attached to their own inputs (§45).
   const [customErrors, setCustomErrors] = useState<Record<string, string>>({});
-  const [creds, setCreds] = useState<{ email: string; password: string; emailed: boolean } | null>(null);
+  const [creds, setCreds] = useState<{ email: string; password: string | null; emailed: boolean } | null>(null);
   // "Require Aadhaar at admission" (Admission Settings, on unless the school
   // turned it off): the student's, father's and mother's numbers are required,
   // each refused beside its own box. The API refuses them too.
@@ -361,7 +361,7 @@ export default function AddStudentPage() {
       const emailValid = isEmailish(email);
       // If the student has an email, provision a Student login and email the
       // generated credentials to them (one credential per email → 409 if it exists).
-      let login: { user_id: string; emailed: boolean; temp_password: string } | null = null;
+      let login: { user_id: string; emailed: boolean; temp_password: string | null } | null = null;
       if (emailValid && isHead) {
         login = await api.provisionMemberLogin({ email, full_name: f.name.trim(), role: "student" });
       }
@@ -836,8 +836,9 @@ export default function AddStudentPage() {
           name={f.name.trim()}
           subtitle={f.className || undefined}
           email={creds.email}
-          password={creds.password}
-          emailed={creds.emailed}
+          password={creds.password ?? undefined}
+          existingLogin={!creds.password}
+          emailed={creds.password ? creds.emailed : null}
           onClose={() => { setCreds(null); router.push("/students"); }}
         />
       )}

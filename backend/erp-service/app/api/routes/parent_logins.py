@@ -26,7 +26,6 @@ import logging
 import secrets
 import uuid
 
-import httpx
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 from skolar_common.exceptions import AppError, ConflictError, NotFoundError
@@ -36,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, get_tenant_db, require
 from app.models import Guardian, Section, SchoolClass, Student, StudentGuardian
-from app.settings import get_settings
+from app.school_logins import create_login, made_up_address, reset_password
 
 log = logging.getLogger("skolar.parent_logins")
 
@@ -74,7 +73,8 @@ class ParentLoginCreated(BaseModel):
     guardian_name: str
     username: str
     # Shown once, on the screen that created it. Nothing stores it in clear.
-    password: str
+    # None when an existing login was linked: its owner keeps their password.
+    password: str | None = None
     existed: bool = False
 
 
@@ -86,24 +86,6 @@ class MessageOut(BaseModel):
     message: str
 
 
-def _auth_base() -> str:
-    """Where auth-service listens. One process locally, so this is ourselves."""
-    import os
-
-    return (os.getenv("AUTH_SERVICE_URL") or "http://localhost:8000").rstrip("/")
-
-
-async def _auth_post(path: str, payload: dict) -> dict:
-    token = get_settings().internal_service_token
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(
-            f"{_auth_base()}/internal{path}", json=payload,
-            headers={"X-Internal-Token": token},
-        )
-    if resp.status_code >= 400:
-        log.error("auth internal call failed (%s): %s", path, resp.text[:300])
-        raise AppError("The login service refused to create that account. Try again.")
-    return resp.json()
 
 
 def _full(first: str | None, last: str | None) -> str:
@@ -220,20 +202,24 @@ async def create_parent_login(
         )
 
     email = (body.email or guardian.email or "").strip().lower()
-    if not email:
-        # No address on file. A deterministic school-local address keeps the
-        # account provisionable now and re-pointable later.
-        stem = (student.admission_no or str(student.id)[:8]).lower().replace("/", "-")
+    made_up = not email
+    if made_up:
+        # No address on file. A made-up address unique to THIS school keeps the
+        # account provisionable now and re-pointable later (app/school_logins.py
+        # explains why it carries the school).
         # Not "@parents.local": .local is a reserved name, and the address
         # validator in auth refuses it — so a family with no e-mail on file, the
         # case this branch exists for, could never be given a login at all.
-        email = f"parent.{stem}@parents.skolarbot.com"
+        stem = student.admission_no or str(student.id)[:8]
+        email = made_up_address("parent", stem, str(school_id))
     password = secrets.token_urlsafe(9)
 
-    created = await _auth_post("/users", {
-        "email": email, "password": password,
-        "full_name": _full(guardian.first_name, guardian.last_name) or "Parent",
-    })
+    created = await create_login(
+        email=email, password=password,
+        full_name=_full(guardian.first_name, guardian.last_name) or "Parent",
+        school_id=str(school_id), made_up=made_up,
+    )
+    email = created["email"]
     user_id = created["id"]
     guardian.user_id = uuid.UUID(user_id)
     if not guardian.email:
@@ -259,10 +245,13 @@ async def create_parent_login(
         "AND status IN ('pending', 'unpaid', 'partial')"
     ), {"uid": user_id, "gid": str(guardian.id)})
     await db.commit()
+    existed = bool(created.get("existed"))
     return ParentLoginCreated(
         guardian_id=str(guardian.id),
         guardian_name=_full(guardian.first_name, guardian.last_name),
-        username=email, password=password, existed=bool(created.get("existed")),
+        # An existing login (the family already signs in, e.g. for a child at
+        # another school) keeps its own password: nothing to hand over.
+        username=email, password=None if existed else password, existed=existed,
     )
 
 
@@ -313,7 +302,7 @@ async def set_parent_login_state(
 @router.post("/{guardian_id}/reset-password", response_model=ParentLoginCreated)
 async def reset_parent_password(
     guardian_id: str,
-    _: Principal = Depends(_manage),
+    principal: Principal = Depends(_manage),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> ParentLoginCreated:
     guardian = (await db.execute(
@@ -324,7 +313,14 @@ async def reset_parent_password(
     if not guardian.user_id or not guardian.email:
         raise AppError("This family has no parent login yet.")
     password = secrets.token_urlsafe(9)
-    await _auth_post("/users/set-password", {"email": guardian.email, "password": password})
+    # By the LINKED login's id, not the guardian's email: the email on the
+    # record is editable by the school, so resetting "whoever has this email"
+    # could reset anyone's account. auth also refuses a login this school did
+    # not issue, or one another school uses.
+    await reset_password(
+        user_id=str(guardian.user_id), email=None, password=password,
+        school_id=str(active_school_id(principal)),
+    )
     return ParentLoginCreated(
         guardian_id=str(guardian.id),
         guardian_name=_full(guardian.first_name, guardian.last_name),

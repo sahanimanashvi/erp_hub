@@ -145,9 +145,9 @@ async def upload_document(student_id: str, body: DocIn, principal: Principal = D
         size = len(base64.b64decode(raw, validate=True))
     except Exception as e:  # noqa: BLE001
         raise ValidationError("The file did not arrive whole; try again") from e
-    ref = await asyncio.to_thread(store_upload, raw_b64=raw, filename=body.file_name, content_type=body.content_type,
-                                  key_prefix="student-documents")
     sid = active_school_id(principal)
+    ref = await asyncio.to_thread(store_upload, raw_b64=raw, filename=body.file_name, content_type=body.content_type,
+                                  key_prefix="student-documents", school_id=sid)
     title = (body.title or "").strip() or DOC_TYPES[body.doc_type]
     doc_id = (await db.execute(text(
         "INSERT INTO student_documents (school_id, student_id, doc_type, title, file_name, content_type, size_bytes, file_ref, note, expires_on, uploaded_by) "

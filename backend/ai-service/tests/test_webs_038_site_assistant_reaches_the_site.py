@@ -51,9 +51,20 @@ def test_webs_038_ipv6_loopback_is_bracketed():
     assert _self_url(req) == "http://[::1]:8000"
 
 
-def test_webs_038_public_request_keeps_the_forwarded_scheme():
+def test_webs_038_public_request_calls_back_on_its_own_socket_not_the_host_header():
+    # The Host header is the caller's to write, and the tools send the
+    # principal's token wherever this points: it must be this server's own
+    # socket (plain http, behind whatever proxy terminated TLS).
     req = _request(("10.0.0.5", 8000), "skolarbot.com", proto="https")
-    assert _self_url(req) == "https://skolarbot.com"
+    assert _self_url(req) == "http://10.0.0.5:8000"
+    evil = _request(("10.0.0.5", 8000), "169.254.169.254", proto="http")
+    assert "169.254" not in _self_url(evil)
+
+
+def test_webs_038_a_configured_self_url_wins(monkeypatch):
+    monkeypatch.setenv("SITE_AGENT_SELF_URL", "http://erp.internal:8000/")
+    req = _request(("10.0.0.5", 8000), "attacker.example", proto="https")
+    assert _self_url(req) == "http://erp.internal:8000"
 
 
 def test_webs_038_unreachable_site_is_a_plain_sentence():

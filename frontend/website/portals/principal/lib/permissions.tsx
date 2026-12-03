@@ -6,7 +6,7 @@
  * boundary; this hook just decides what to show.
  *
  * Only keys the nav/pages actually check are mapped (kept in sync with
- * skolar_common/auth.py's _KEY_TO_PERMISSION). Any other module key has no
+ * skolar_common/auth.py's KEY_TO_PERMISSION). Any other module key has no
  * backend Permission yet (roadmap module) and stays visible until one lands.
  */
 import { tokenPermissions } from "@skolar/api";
@@ -20,6 +20,8 @@ const PERMISSION_MAP: Record<string, string> = {
   "staff.create": "staff:write",
   "staff.edit": "staff:write",
   "reports.view": "analytics:view",
+  "reports.export": "analytics:view",
+  "reports.configure": "analytics:view",
   "users.view": "user:read",
   // Marking exams: attendance, marks, co-scholastic grades, remarks
   // (lms:manage on the exam routes). A page merged with its old "View" twin

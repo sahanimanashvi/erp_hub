@@ -21,7 +21,13 @@ def client():
     shared_redis = FakeRedis()
     user_repo = FakeUserRepo()
     refresh_repo = FakeRefreshRepo()
-    settings = get_settings()
+    # These flows cover routes that are off by default (self sign-up, OTP,
+    # OAuth); switch them on for this client. Default-off is covered in
+    # test_signin_hardening.py.
+    settings = get_settings().model_copy(update={
+        "allow_self_signup": True, "otp_enabled": True,
+        "google_client_id": "test-google-client",
+    })
 
     def fake_google(_t):
         return _google()
@@ -39,6 +45,7 @@ def client():
 
     main.app.dependency_overrides[deps.get_auth_service] = lambda: service
     main.app.dependency_overrides[deps.get_redis] = lambda: shared_redis
+    main.app.dependency_overrides[get_settings] = lambda: settings
     # Rate limiters read app.state.redis directly — point it at the fake too.
     prev_state_redis = main.app.state.redis
     main.app.state.redis = shared_redis
@@ -85,6 +92,9 @@ def test_register_validation_error(client):
 
 
 def test_otp_request_and_verify(client):
+    # OTP signs in to an existing account only (it no longer creates one).
+    client.post("/api/auth/register",
+                json={"email": "otp@skolar.ai", "password": "password123", "full_name": None})
     r = client.post("/api/auth/otp/request", json={"identifier": "otp@skolar.ai"})
     assert r.status_code == 200
     # Pull the issued code from the shared fake redis via the override.

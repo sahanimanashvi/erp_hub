@@ -94,6 +94,8 @@ export function PhoneInput({
  * temporary password so the principal can hand them over. Used in two ways:
  *  - right after adding an employee/student (pass `emailed` to show delivery status);
  *  - as a "Login Details" viewer later (omit `emailed`).
+ * `existingLogin`: the person already had a login (made earlier, or used at
+ * another school), so it was linked as it is and no password was issued.
  */
 export function LoginCredentialsModal({
   title = "Login Details",
@@ -102,6 +104,7 @@ export function LoginCredentialsModal({
   email,
   password,
   emailed,
+  existingLogin,
   onClose,
 }: {
   title?: string;
@@ -110,6 +113,7 @@ export function LoginCredentialsModal({
   email: string;
   password?: string;
   emailed?: boolean | null;
+  existingLogin?: boolean;
   onClose: () => void;
 }) {
   const [reveal, setReveal] = useState(false);
@@ -160,7 +164,13 @@ export function LoginCredentialsModal({
             </div>
           )}
           <Field label="User ID / Login Email" value={email} />
-          {password ? <Field label="Temporary Password" value={password} secret /> : (
+          {password ? <Field label="Temporary Password" value={password} secret /> : existingLogin ? (
+            <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500">
+              This email already had a login, so it was linked as it is and its password was not
+              changed. They sign in with the password they already use, or “Forgot password” on
+              the sign-in page.
+            </p>
+          ) : (
             <div>
               <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Temporary Password</p>
               <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500">

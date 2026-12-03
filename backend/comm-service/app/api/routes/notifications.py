@@ -124,7 +124,7 @@ async def unregister_device(
     the previous user's notifications."""
     from skolar_common import push
 
-    await push.unregister(db, token=token)
+    await push.unregister(db, token=token, user_id=principal.user_id)
     return Ok(ok=True)
 
 

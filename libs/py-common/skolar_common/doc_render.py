@@ -286,8 +286,10 @@ def document_html(
     browser's print engine and a headless renderer both honour. A fee receipt that
     runs to two pages must carry the school's letterhead on both.
     """
+    # The watermark is a word ("DUPLICATE", "COPY"), not markup: escaped like a title.
     mark = (
-        f'<div class="watermark" aria-hidden="true">{watermark}</div>' if watermark else ""
+        f'<div class="watermark" aria-hidden="true">{html.escape(watermark)}</div>'
+        if watermark else ""
     )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">

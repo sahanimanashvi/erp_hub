@@ -28,7 +28,7 @@ import os
 from dataclasses import dataclass
 
 import httpx
-from skolar_common.exceptions import AppError, ConflictError
+from skolar_common.exceptions import AppError, ConflictError, ForbiddenError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +42,9 @@ class LoginMove:
     user_id: str
     current: str
     new: str
+    # The school asking. auth-service moves a login only for the school that
+    # issued it and while no other school uses it (auth app/login_owner.py).
+    school_id: str
 
 
 def _clean(v) -> str:
@@ -82,7 +85,7 @@ async def plan_login_email_change(db: AsyncSession, row, sent_email, school_id: 
     ), {"e": new, "u": uid})
     if taken:
         raise ConflictError(f"{new} already belongs to another login. Use a different email.")
-    return LoginMove(user_id=uid, current=current, new=new)
+    return LoginMove(user_id=uid, current=current, new=new, school_id=str(school_id))
 
 
 async def _login_by_address(db: AsyncSession, row, school_id: str) -> str | None:
@@ -130,10 +133,17 @@ async def move_login_email(move: LoginMove) -> None:
     async with httpx.AsyncClient(timeout=20.0) as client:
         resp = await client.post(
             f"{_auth_base()}/internal/users/change-email",
-            json={"user_id": move.user_id, "current_email": move.current, "new_email": move.new},
+            json={
+                "user_id": move.user_id, "current_email": move.current, "new_email": move.new,
+                "school_id": move.school_id,
+            },
             headers={"X-Internal-Token": get_settings().internal_service_token},
         )
-    if resp.status_code in (403, 409):
+    if resp.status_code == 403:
+        # Not this school's login to change (shared with another school, or
+        # issued elsewhere): auth's message says which.
+        raise ForbiddenError(_message(resp) or "This login can't be changed from this school.")
+    if resp.status_code == 409:
         raise ConflictError(_message(resp) or f"The login could not be moved to {move.new}.")
     if resp.status_code >= 400:
         log.error("auth change-email failed (%s): %s", resp.status_code, resp.text[:300])

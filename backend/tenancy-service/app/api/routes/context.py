@@ -70,6 +70,19 @@ async def switch_context(
         impersonator=principal.impersonator,
         office=_office_loader(body.school_id, principal.user_id, principal.email),
     )
+    # The super admin entering a school, or anyone switching inside a borrowed
+    # session, acts in that school with nobody there having let them in: each
+    # entry goes on the platform's activity log (Super Admin > Activity), so a
+    # school can be told who from the platform was in its records and when.
+    if principal.is_superadmin or principal.impersonator:
+        await ActivityLogRepository(db).record(
+            actor_user_id=principal.impersonator or principal.user_id,
+            actor_email=principal.email,
+            action="platform.school_entered",
+            target_type="school", target_id=str(body.school_id),
+            detail={"school_id": str(body.school_id), "role": role,
+                    "as_user_id": str(principal.user_id) if principal.impersonator else None},
+        )
     return ScopedTokenOut(access_token=token, expires_in=expires_in,
                           school_id=body.school_id, role=role)
 

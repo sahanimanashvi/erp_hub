@@ -30,6 +30,7 @@ import importlib
 import os
 import sys
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -148,12 +149,12 @@ def _load_service(name: str):
 # Imported after _COMMON is on the path so skolar_common resolves.
 import structlog  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
-from jose import jwt  # noqa: E402
 from sqlalchemy import text as sa_text  # noqa: E402
 from skolar_common.app_factory import create_app  # noqa: E402
 from skolar_common.holiday_reminders import reminder_loop  # noqa: E402
 from skolar_common.modules import label_of as module_label, module_for_path  # noqa: E402
 from skolar_common.redis import create_redis  # noqa: E402
+from skolar_common.security import decode_token  # noqa: E402
 
 
 def _load_settings():
@@ -419,29 +420,37 @@ async def _maintenance_state() -> dict:
     return value
 
 
-def _unverified_claims(request) -> dict | None:
+def _verified_claims(request) -> dict | None:
     """The access token's claims, from wherever the routes read it: the
     Authorization header, else the httpOnly ``access_token`` cookie (see
-    skolar_common.auth). Not verified — the guards below only decide whether to
-    refuse, and every route behind them still authenticates properly.
+    skolar_common.auth). Reading the header alone let a browser on cookie auth
+    walk past both guards: no plan check, and no maintenance door for its super
+    admin.
 
-    Reading the header alone let a browser on cookie auth walk past both
-    guards: no plan check, and no maintenance door for its super admin."""
+    VERIFIED — signature and expiry against the platform's JWT secret, and it
+    must be an access token. These claims used to be read unverified, on the
+    theory that every route behind the guards authenticates anyway; but the
+    routes that do NOT (public forms, sign-up, forgot-password) were then open
+    to anyone during maintenance who sent ``{"role": "superadmin"}`` unsigned.
+    A token that fails verification counts as no token at all.
+    """
     header = request.headers.get("authorization") or ""
     token = header[7:] if header.lower().startswith("bearer ") else request.cookies.get("access_token")
     if not token:
         return None
     try:
-        # python-jose, not PyJWT — the latter is not a dependency here, and an
-        # ImportError in this module takes the whole backend down.
-        return jwt.get_unverified_claims(token)
-    except Exception:  # noqa: BLE001
+        claims = decode_token(token.strip(), secret=settings.jwt_secret_key,
+                              algorithms=[settings.jwt_algorithm])
+    except Exception:  # noqa: BLE001 — forged, expired or garbage: no token
         return None
+    if not isinstance(claims, dict) or claims.get("type") != "access":
+        return None
+    return claims
 
 
 def _is_superadmin_request(request) -> bool:
-    """Is this call carrying a super-admin token?"""
-    claims = _unverified_claims(request) or {}
+    """Is this call carrying a (verified) super-admin token?"""
+    claims = _verified_claims(request) or {}
     return claims.get("role") == "superadmin" or bool(claims.get("is_superadmin"))
 
 
@@ -473,13 +482,25 @@ async def maintenance_guard(request, call_next):
 # a path belongs to is skolar_common.modules — the same catalog the super admin
 # picks from. Portals hide the pages too; this is what makes it more than a UI.
 _MODULES_TTL = 15.0                # seconds; a plan change takes effect within this
-_modules_cache: dict[str, tuple[float, list | None]] = {}
+# Least-recently-used, and bounded: one entry per school id seen. Unbounded, a
+# stream of made-up school ids (they were read from unverified tokens) grew it
+# without limit. A few thousand covers every real school many times over.
+_MODULES_CACHE_MAX = 4096
+_modules_cache: OrderedDict[str, tuple[float, list | None]] = OrderedDict()
+
+
+def _remember_modules(school_id: str, entry: tuple[float, list | None]) -> None:
+    _modules_cache[school_id] = entry
+    _modules_cache.move_to_end(school_id)
+    while len(_modules_cache) > _MODULES_CACHE_MAX:
+        _modules_cache.popitem(last=False)
 
 
 async def _school_modules(school_id: str) -> list | None:
     now = time.monotonic()
     hit = _modules_cache.get(school_id)
     if hit and now - hit[0] < _MODULES_TTL:
+        _modules_cache.move_to_end(school_id)
         return hit[1]
     value = None
     factory = _tenancy_session_factory
@@ -493,8 +514,9 @@ async def _school_modules(school_id: str) -> list | None:
         except Exception as exc:  # noqa: BLE001 — never fail a request over this
             log.warning("school_modules_unavailable", error=repr(exc))
             return None
-    _modules_cache[school_id] = (now, value if isinstance(value, list) else None)
-    return _modules_cache[school_id][1]
+    entry = (now, value if isinstance(value, list) else None)
+    _remember_modules(school_id, entry)
+    return entry[1]
 
 
 @app.middleware("http")
@@ -503,7 +525,7 @@ async def module_guard(request, call_next):
     module = module_for_path(path) if path.startswith("/api/") else None
     if module is None or request.method == "OPTIONS":
         return await call_next(request)
-    claims = _unverified_claims(request)
+    claims = _verified_claims(request)
     if claims is None:
         return await call_next(request)
     school_id = claims.get("sch")
@@ -563,5 +585,5 @@ async def ready() -> JSONResponse:
 
 @app.get("/", tags=["meta"])
 async def root() -> dict:
-    return {"service": "backend", "status": "running", "docs": "/docs",
+    return {"service": "backend", "status": "running", "docs": app.docs_url,
             "services": _loaded}
