@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import psycopg  # noqa: E402
 from ctx import Ctx  # noqa: E402
+import target  # noqa: E402
 
 # In dependency order: a step reads only what the steps above it wrote.
 STEPS = [
@@ -51,6 +52,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--only", help="comma-separated step names")
     args = ap.parse_args()
+    target.check()
     url = os.environ.get("DATABASE_URL")
     if not url:
         sys.exit("DATABASE_URL is not set - the database superuser's URL (see scripts/seed/seed_all.sh)")
@@ -70,7 +72,7 @@ def main() -> int:
             conn.commit()
             summary = ", ".join(f"{k} {v}" for k, v in ctx.counts.items())
             print(f"  ✓ {name:<20} {_time.monotonic() - started:5.1f}s  {summary}")
-    print("✓ Green Valley history seeded")
+    print(f"✓ {target.SCHOOL_NAME} history seeded")
     return 0
 
 

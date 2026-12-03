@@ -27,6 +27,7 @@ import base64
 import io
 from datetime import date, timedelta
 
+import target
 from ctx import Ctx
 
 try:
@@ -36,7 +37,9 @@ except Exception:  # pragma: no cover - the HR plan is the source when present
                  "joining": date(2016, 4, 1)}
 
 BLUE, ORANGE = "#0A55EB", "#F26522"
-NAME = "Green Valley School"
+NAME = target.SCHOOL_NAME
+# The crest's and letterhead's monogram: "GV" for Green Valley School.
+INITIALS = "".join(w[0] for w in NAME.replace(" School", "").split()[:2]).upper() or "S"
 PHONE = "8028453310"            # 080-2845 3310, as the profile stores an Indian number: 10 digits
 EMAIL = "office@greenvalley.edu"
 ADMISSIONS_EMAIL = "admissions@greenvalley.edu"
@@ -48,7 +51,9 @@ ESTABLISHED = 2009
 ADDRESS = "12 Lakeview Road, Whitefield"
 PINCODE = "560066"
 LAT, LNG = 12.9716, 77.7499     # s15_operations.SCHOOL_LAT/LNG, the transport map's
-PRINCIPAL_NAME = f"Dr. {PRINCIPAL['first_name']} {PRINCIPAL['last_name']}"
+# A real principal (target.py) by the name their login shows, with no title made up.
+PRINCIPAL_NAME = (target.PRINCIPAL_NAME if PRINCIPAL.get("real")
+                  else f"Dr. {PRINCIPAL['first_name']} {PRINCIPAL['last_name']}")
 ACCOUNT_OPENED = date(2024, 3, 15)
 LOGO_FILE = "green-valley-crest.png"
 
@@ -102,7 +107,7 @@ def _print_and_cards(ctx: Ctx, logo_url: str | None) -> None:
     ctx.setting("print_header_footer", {
         "enabled": True,
         "header": {
-            "showLogo": True, "logoUrl": logo_url or "", "logoLabel": "GV", "logoPos": "Left",
+            "showLogo": True, "logoUrl": logo_url or "", "logoLabel": INITIALS, "logoPos": "Left",
             "headerLayout": "Standard", "showName": True, "schoolName": NAME,
             "tagline": f"Affiliated to CBSE, New Delhi · Affiliation No. {AFFILIATION} · School No. {CBSE_SCHOOL_NO}",
             "addressLine": f"{ADDRESS}, Bengaluru, Karnataka {PINCODE}",
@@ -154,7 +159,7 @@ def _logo_png() -> bytes | None:
         font = ImageFont.load_default(size=118)
     except TypeError:
         font = ImageFont.load_default()
-    d.text((256, 106), "GV", font=font, fill="white", anchor="mm")
+    d.text((256, 106), INITIALS, font=font, fill="white", anchor="mm")
     out = io.BytesIO()
     img.resize((256, 256), Image.LANCZOS).save(out, format="PNG", optimize=True)
     return out.getvalue()

@@ -1,0 +1,6 @@
+# Test tools for the backend suites (scripts/ci/test-backend.sh), pinned as the
+# local .venv has them. The backend's own packages come from
+# deploy/backend/requirements.txt + constraints.txt.
+pytest==9.2.0
+pytest-asyncio==1.5.0
+ruff==0.17.6

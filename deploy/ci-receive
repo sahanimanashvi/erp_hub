@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# The one thing GitHub's deploy key may do on this server: take the new code
+# and update Skolar ERP with it. Installed as the key's forced command, so the
+# key opens no shell and can reach nothing else (not XenoHR, not sudo):
+#
+#   ~skolar/.ssh/authorized_keys:
+#     command="/home/skolar/skolar-erp/ci-receive",restrict ssh-ed25519 AAAA… github-deploy
+#
+# GitHub Actions (.github/workflows/ci.yml, job "deploy") runs
+#   ssh skolar@<server> deploy <commit> < skolar-erp.tgz   (a git archive of main)
+# This saves the archive, runs `erp update` (backup first, previous code kept
+# as app.prev), waits for the backend and website to report healthy, and goes
+# back to the previous code if they do not. Exit status = the deploy's result.
+set -euo pipefail
+ROOT=/home/skolar/skolar-erp
+cd "$ROOT"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DOCKER_HOST="${DOCKER_HOST:-unix://$XDG_RUNTIME_DIR/docker.sock}"
+
+# "deploy <commit>": the commit is only recorded (DEPLOYED, logs), never run.
+read -r verb commit extra <<<"${SSH_ORIGINAL_COMMAND:-}"
+[ "$verb" = deploy ] && [ -z "${extra:-}" ] && [[ "${commit:-}" =~ ^([0-9a-f]{40})?$ ]] \
+  || { echo "this key can only run: deploy [<commit sha>]" >&2; exit 2; }
+
+mkdir -p logs
+exec 9>logs/ci-deploy.lock
+flock -n 9 || { echo "another deploy is still running" >&2; exit 75; }
+
+log="logs/ci-deploy-$(date -u +%Y%m%d-%H%M%S).log"
+exec > >(tee -a "$log") 2>&1
+find logs -name 'ci-deploy-*.log' -mtime +30 -delete
+
+tarball="$(mktemp /tmp/skolar-erp-ci.XXXXXX.tgz)"
+trap 'rm -f "$tarball"' EXIT
+# The code is a few MB; 300 MB is far past anything real.
+head -c 300000000 > "$tarball"
+gzip -t "$tarball" || { echo "not a gzip archive" >&2; exit 1; }
+tar -tzf "$tarball" deploy/compose.yaml >/dev/null || { echo "not a Skolar ERP archive" >&2; exit 1; }
+
+healthy() {
+  # Both long-running services with a health check, healthy within ~4 minutes.
+  for _ in $(seq 1 48); do
+    st="$(./erp dc ps --format '{{.Service}}={{.Health}}' backend website 2>/dev/null | sort | tr '\n' ' ')"
+    case "$st" in "backend=healthy website=healthy ") return 0 ;; esac
+    sleep 5
+  done
+  echo "not healthy: $st" >&2
+  return 1
+}
+
+echo "== update $(date -u +%FT%TZ) commit ${commit:-unknown}"
+running="$(stat -c %i app)"    # the code folder now running, to tell if update swapped it
+if ./erp update "$tarball" && healthy; then
+  # Which commit is live, and when it went in (`cat ~/skolar-erp/DEPLOYED`).
+  printf '%s %s\n' "${commit:-unknown}" "$(date -u +%FT%TZ)" > DEPLOYED
+  echo "== deployed ${commit:-unknown}"
+  exit 0
+fi
+
+if [ "$(stat -c %i app)" = "$running" ]; then
+  # Failed before the new code went in (unpacking, the backup): what runs is
+  # untouched, and a rollback would go one version too far back.
+  echo "== deploy FAILED before the new code went in; nothing changed" >&2
+  exit 1
+fi
+echo "== deploy FAILED: going back to the previous code" >&2
+if ./erp rollback && healthy; then
+  echo "== rolled back; the previous version is running" >&2
+else
+  echo "== rollback did not come up healthy either: look at the server now" >&2
+fi
+exit 1

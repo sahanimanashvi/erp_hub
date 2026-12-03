@@ -175,10 +175,11 @@ function portalHeaders() {
       { key: "Permissions-Policy", value: permissions },
     ],
   }));
-  // The sign-in pages (middleware.ts serves them under these names): a password
-  // form is what a clickjacking page frames, and they use no camera, location or
-  // script from anywhere else. Matched on the address the browser asked for.
-  const signIn = ["/login", "/forgot-password", "/reset-password"].map((path) => ({
+  // The sign-in pages and the admission form (middleware.ts serves them under
+  // these names): a form is what a clickjacking page frames, and they use no
+  // camera, location or script from anywhere else. Matched on the address the
+  // browser asked for.
+  const signIn = ["/login", "/forgot-password", "/reset-password", "/apply"].map((path) => ({
     source: path,
     headers: [
       { key: "Content-Security-Policy", value: csp(path, "'none'") },

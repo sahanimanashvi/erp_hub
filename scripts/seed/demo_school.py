@@ -42,9 +42,10 @@ from psycopg.types.json import Jsonb
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "history"))
 from people_data import MEN as ADULT_MEN, WOMEN as ADULT_WOMEN  # noqa: E402 - grown-ups' names for staff
+import target  # noqa: E402 - which school, and the test logins' password (history/target.py)
 
-SCHOOL_SLUG = "green-valley"
-PRINCIPAL_EMAIL = "principal@greenvalley.edu"
+SCHOOL_SLUG = target.SCHOOL_SLUG
+PRINCIPAL_EMAIL = target.PRINCIPAL_EMAIL
 # Pupils per section: a full CBSE section is 30-40 (capacity 40); the early
 # years are smaller, and the Commerce stream thinner than Science.
 def section_size(class_name: str, letter: str) -> int:
@@ -161,8 +162,8 @@ SUBJECT_OF = {"EMP-029": "MATH", "EMP-031": "ENG", "EMP-037": "ENG", "EMP-041": 
 # their own sign-ins; the principal portal shows initialPassword under the key icon
 # in Employee Search, so it must be the password those accounts really have.
 NAMED_STAFF = {
-    "EMP-001": ("Meera", "Iyer", "Senior Teacher — Mathematics", "meera.iyer@greenvalley.edu", "skolar123"),
-    "EMP-002": ("Rohit", "Menon", "Teacher — Science", "rohit.menon@greenvalley.edu", "Maple@9042"),
+    "EMP-001": ("Meera", "Iyer", "Senior Teacher — Mathematics", "meera.iyer@greenvalley.edu", target.login_password("skolar123")),
+    "EMP-002": ("Rohit", "Menon", "Teacher — Science", "rohit.menon@greenvalley.edu", target.login_password("Maple@9042")),
     "EMP-003": ("Kavitha", "Raman", "Teacher — Mathematics", "teacher@demo.skolarbot.com", None),
 }
 SUPPORT_ROLES = [
@@ -672,7 +673,7 @@ class Seeder:
                                WHERE student_id=%s AND guardian_id<>%s""", (find[key]["id"], gid))
 
     def report(self) -> None:
-        print(f"  Green Valley School, session {self.year_name}")
+        print(f"  {target.SCHOOL_NAME}, session {self.year_name}")
         for table in ("classes", "sections", "subjects", "staff", "students", "student_enrollments",
                       "guardians", "timetable_slots", "teaching_assignments", "attendance", "erp_exams",
                       "exam_papers", "exam_marks", "homework_tasks", "fee_items", "invoices", "payments",
@@ -682,6 +683,7 @@ class Seeder:
 
 
 def main() -> int:
+    target.check()
     url = os.environ.get("DATABASE_URL")
     if not url:
         sys.exit("DATABASE_URL is not set — the database superuser's URL (see scripts/seed/seed_all.sh)")

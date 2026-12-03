@@ -27,9 +27,11 @@ set -euo pipefail
 
 SEED_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ERP_ROOT="$(cd "$SEED_DIR/../.." && pwd)"
-PY="$ERP_ROOT/.venv/bin/python"
-[ -x "$PY" ] || PY="$ERP_ROOT/.venv/Scripts/python.exe"      # Windows venv
-[ -x "$PY" ] || { echo "✗ no Python venv at ERP_SMS/.venv — run: bash scripts/local.sh setup" >&2; exit 1; }
+# PYTHON: an interpreter that already has the backend's packages (the server's
+# backend image, deploy/README.md), instead of the local venv.
+PY="${PYTHON:-$ERP_ROOT/.venv/bin/python}"
+[ -n "${PYTHON:-}" ] || [ -x "$PY" ] || PY="$ERP_ROOT/.venv/Scripts/python.exe"      # Windows venv
+[ -n "${PYTHON:-}" ] || [ -x "$PY" ] || { echo "✗ no Python venv at ERP_SMS/.venv — run: bash scripts/local.sh setup" >&2; exit 1; }
 
 : "${DATABASE_URL:?set DATABASE_URL to the database superuser URL, see the top of this script}"
 SYNC_URL="${DATABASE_URL/+asyncpg/}"

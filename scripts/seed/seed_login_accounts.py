@@ -45,8 +45,11 @@ from pathlib import Path
 import psycopg
 from skolar_common.security import hash_password
 
-SCHOOL_SLUG = "green-valley"
-SCHOOL_NAME = "Green Valley School"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "history"))
+import target  # noqa: E402 - which school, and the test logins' password
+
+SCHOOL_SLUG = target.SCHOOL_SLUG
+SCHOOL_NAME = target.SCHOOL_NAME
 
 # Mirror of each portal's DEMO_EMAIL / DEMO_PASSWORD in frontend/<portal>/lib/auth.tsx
 # and app/login/page.tsx. Keep in sync if a portal changes its demo credentials.
@@ -67,6 +70,12 @@ ACCOUNTS = [
     ("meera.iyer@greenvalley.edu",  "skolar123",   "Meera Iyer",           False, "teacher"),
     ("rohit.menon@greenvalley.edu", "Maple@9042",  "Rohit Menon",          False, "teacher"),
 ]
+# Filling a school that has its own principal (target.py): their login is
+# theirs, so the seeds' principal is not made; and every test login takes
+# SEED_LOGIN_PASSWORD when it is set. The platform admin's is never touched.
+if target.REAL_PRINCIPAL:
+    ACCOUNTS = [a for a in ACCOUNTS if a[4] != "principal"]
+ACCOUNTS = [(e, pw if sup else target.login_password(pw), n, sup, r) for e, pw, n, sup, r in ACCOUNTS]
 
 
 
@@ -195,8 +204,23 @@ def main() -> int:
     # psycopg (sync) speaks plain libpq — strip any async driver suffix.
     url = url.replace("+asyncpg", "").replace("+psycopg", "")
 
+    target.check()
     with psycopg.connect(url) as conn:
         with conn.cursor() as cur:
+            if SCHOOL_SLUG != target.DEFAULT_SLUG:
+                # A school that already exists: made in the super admin console,
+                # never here (a mistyped code must not start a new school).
+                cur.execute("SELECT id FROM schools WHERE slug = %s", (SCHOOL_SLUG,))
+                row = cur.fetchone()
+                if row is None:
+                    sys.exit(f"no school '{SCHOOL_SLUG}': create it in the super admin console first")
+                cur.execute(
+                    """SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id
+                        WHERE m.school_id = %s AND lower(u.email) = %s AND m.role = 'principal'""",
+                    (row[0], target.PRINCIPAL_EMAIL),
+                )
+                if cur.fetchone() is None:
+                    sys.exit(f"{target.PRINCIPAL_EMAIL} is not a principal of '{SCHOOL_SLUG}'")
             # School the scoped portals live under (also seeded by the data
             # scripts; upsert so order does not matter).
             cur.execute(

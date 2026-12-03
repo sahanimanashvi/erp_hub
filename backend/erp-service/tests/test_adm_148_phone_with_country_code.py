@@ -96,10 +96,10 @@ def test_the_public_form_posts_the_number_it_checked():
         / "frontend"
         / "website"
         / "app"
-        / "(site)"
-        / "apply"
+        / "(school)"
+        / "school-apply"
         / "page.tsx"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     assert 'const phone = v.phone.replace(/\\D/g, "").replace(/^91/, "").slice(-10);' in page
     assert "phone: phone || undefined," in page
     assert "phone: v.phone.trim() || undefined," not in page

@@ -1,0 +1,12 @@
+# gitleaks: secrets in git history (CI, .github/workflows/ci.yml, fails the run).
+# The default rules, without the test suites: they hold made-up tokens on
+# purpose (fake JWTs, sample API keys), 270 of them when this was set up.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "test fixtures"
+paths = [
+  '''(^|/)tests?/''',
+  '''(^|/)test_[^/]*\.py$''',
+]

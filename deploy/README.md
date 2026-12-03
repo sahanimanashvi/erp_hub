@@ -92,6 +92,31 @@ as the repository holds them (LF).
 restarts; migrations run on the way up. `./erp rollback` goes back to
 `app.prev` (the database is not rolled back: restore a dump for that).
 
+## Test data in a school
+
+`scripts/seed` fills one school with made-up data in every module: classes,
+about a thousand students and their families, staff, timetable, and two years
+of attendance, exams, fees, payroll, transport, library, notices and more. To
+fill a school made in the super admin console (here Demo School), with its own
+principal left as they are:
+
+```sh
+./erp backup
+grep -q '^SEED_LOGIN_PASSWORD=' .env || echo "SEED_LOGIN_PASSWORD=<12+ characters>" >> .env
+export SEED_LOGIN_PASSWORD="$(sed -n 's/^SEED_LOGIN_PASSWORD=//p' .env)"
+./erp dc run --rm --no-deps -v "$PWD/app/scripts:/app/scripts:ro" \
+  -e SEED_SCHOOL_SLUG=demoschool -e "SEED_SCHOOL_NAME=Demo School" \
+  -e SEED_PRINCIPAL_EMAIL=<principal's login> -e SEED_PRINCIPAL_NAME=<their name> \
+  -e SEED_LOGIN_PASSWORD -e PYTHON=python -e PYTHONDONTWRITEBYTECODE=1 \
+  --entrypoint bash tool -c 'DATABASE_URL="$OWNER_DATABASE_URL" exec bash /app/scripts/seed/seed_all.sh'
+```
+
+It is safe to run again (it updates what it made). It also makes test logins
+(`teacher@`, `parent@` and `student@demo.skolarbot.com`, two named teachers),
+all with `SEED_LOGIN_PASSWORD`. The made-up e-mail addresses are on domains
+that take no mail (`example.com`, `greenvalley.edu`). To take the data out
+again, restore the backup made before it.
+
 ## Restoring a backup
 
 ```sh

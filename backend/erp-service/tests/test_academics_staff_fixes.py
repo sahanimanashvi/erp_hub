@@ -124,9 +124,11 @@ def test_deleting_an_employee_erases_them():
 
 def test_the_purge_is_reached_at_all():
     """_purge_staff was written for this and never called from anywhere."""
+    # Functions only: Python 3.13 cannot always give a class's source (Pydantic
+    # models raise "source code not available"), and only a function calls it.
     callers = [
         name for name, fn in vars(people).items()
-        if callable(fn) and getattr(fn, "__module__", "") == people.__name__
+        if inspect.isfunction(fn) and fn.__module__ == people.__name__
         and "_purge_staff(" in inspect.getsource(fn)
     ]
     assert "delete_staff" in callers

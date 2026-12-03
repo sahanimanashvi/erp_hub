@@ -23,8 +23,12 @@ const OWN_PAGES: Record<string, string> = {
   "/login": "/school-login",
   "/forgot-password": "/school-forgot-password",
   "/reset-password": "/school-reset-password",
+  // The school's public admission enquiry form (no sign-in).
+  "/apply": "/school-apply",
 };
-const OWN_PAGE_NAMES = /^\/school-(?:login|forgot-password|reset-password)(?:\/|$)/;
+// A school's alone: the administrators' address takes no admission enquiries.
+const SCHOOL_ONLY_PAGES = new Set(["/apply"]);
+const OWN_PAGE_NAMES = /^\/school-(?:login|forgot-password|reset-password|apply)(?:\/|$)/;
 // What this app serves on a school's address: the portals and what they load.
 const SCHOOL_APP =
   /^\/(?:app|staff|student|parent|api|_next|ai-lab|master|ai-tutor|kids|maths-10|site-canvas|site-preview)(?:\/|$)/;
@@ -55,7 +59,7 @@ export function middleware(req: NextRequest) {
   // The same answer on every address: index nothing (app/robots.ts).
   if (pathname === "/robots.txt") return NextResponse.next();
 
-  if ((site.kind === "school" || site.kind === "admin") && OWN_PAGES[pathname]) {
+  if (OWN_PAGES[pathname] && (site.kind === "school" || (site.kind === "admin" && !SCHOOL_ONLY_PAGES.has(pathname)))) {
     return NextResponse.rewrite(new URL(`${OWN_PAGES[pathname]}${search}`, req.url));
   }
 

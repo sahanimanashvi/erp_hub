@@ -1,4 +1,4 @@
-"""Shared state and helpers for the Green Valley history seed.
+"""Shared state and helpers for the history seed (Green Valley, or the school target.py names).
 
 Every step module exposes ``run(ctx)`` and talks to the others only through the
 database, so any step can be re-run on its own (``--only``). Nothing here holds
@@ -28,8 +28,7 @@ from psycopg.types.json import Jsonb
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
-SCHOOL_SLUG = "green-valley"
-PRINCIPAL_EMAIL = "principal@greenvalley.edu"
+from target import PRINCIPAL_EMAIL, SCHOOL_NAME, SCHOOL_SLUG  # noqa: E402 - which school (target.py)
 
 # The sessions the school has run on Skolar: it moved its records here in April
 # 2024. (name, first calendar year). The last one is the current session.
@@ -224,4 +223,4 @@ def months(start: date, end: date) -> list[date]:
     return out
 
 
-__all__ = ["Ctx", "Year", "IST", "SESSIONS", "SCHOOL_SLUG", "PRINCIPAL_EMAIL", "Jsonb", "weekdays", "months", "io"]
+__all__ = ["Ctx", "Year", "IST", "SESSIONS", "SCHOOL_SLUG", "SCHOOL_NAME", "PRINCIPAL_EMAIL", "Jsonb", "weekdays", "months", "io"]

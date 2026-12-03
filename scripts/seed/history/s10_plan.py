@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import date
 
+import target
 from ctx import Ctx
 
 GO_LIVE = date(2024, 3, 22)
@@ -19,6 +20,13 @@ PAYROLL_FROM = date(2024, 4, 1)
 PRINCIPAL = {"employee_no": "EMP-000", "first_name": "Sunanda", "last_name": "Rao", "gender": "female",
              "designation": "Principal", "email": "principal@greenvalley.edu", "joining": date(2016, 4, 1),
              "dob": date(1971, 8, 14), "qualification": "M.Sc., M.Ed., Ph.D."}
+if target.REAL_PRINCIPAL:
+    # A real person's login (target.py): their own name and address, and nothing
+    # personal made up - no gender, birthday or qualification. "real" tells the
+    # staff step to give their record work facts only.
+    _first, _, _last = target.PRINCIPAL_NAME.partition(" ")
+    PRINCIPAL.update({"first_name": _first, "last_name": _last.strip(), "email": target.PRINCIPAL_EMAIL,
+                      "gender": "", "dob": None, "qualification": "", "real": True})
 
 # Current staff who joined after go-live: employee no -> joining date.
 JOINERS = {

@@ -34,6 +34,9 @@ sync_files() {
   # The repository's copies are the real ones; these are what runs.
   install -m 0644 app/deploy/compose.yaml compose.yaml
   install -m 0755 app/deploy/erp erp
+  # GitHub's deploy key runs this (deploy/ci-receive). `install` writes a new
+  # file, so a deploy that is running it is not changed under bash's feet.
+  install -m 0755 app/deploy/ci-receive ci-receive
   install -m 0644 app/deploy/README.md README.md
   mkdir -p data/postgres data/redis data/mosquitto data/uploads data/backups
   # The backups: this user's only. Not data/postgres: inside the container it

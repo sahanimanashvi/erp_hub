@@ -116,6 +116,12 @@ def _qualification(rng, designation: str) -> str:
     return OTHER.get(subj) or OTHER.get(designation, "Graduate")
 
 
+# The profile fields about the job rather than the person: all a real
+# principal's record gets (s10_plan.PRINCIPAL["real"]).
+WORK_FACTS = {"department", "staffCategory", "employmentType", "shift", "joiningDate", "joinedEarlier",
+              "isHOD", "displayStatus", "reportingTo"}
+
+
 def _gender(first: str, rng) -> str:
     if first in BOYS or first in P.MEN:
         return "male"
@@ -173,6 +179,11 @@ def _people(ctx: Ctx) -> None:
     prof = _profile(ctx, p["employee_no"], p["first_name"], p["last_name"], p["designation"], p["joining"],
                     p["gender"], dob=p["dob"])
     prof["reportingTo"] = "Management (Green Valley Education Trust)"
+    phone = "9845012300"
+    if p.get("real"):
+        # A real person (target.py): how they are employed, and nothing about them.
+        prof = {k: v for k, v in prof.items() if k in WORK_FACTS}
+        phone = None
     cur.execute("""
         INSERT INTO staff (school_id, employee_no, first_name, last_name, email, phone, designation, status, user_id,
                            profile, created_at)
@@ -181,7 +192,7 @@ def _people(ctx: Ctx) -> None:
           SET first_name=EXCLUDED.first_name, last_name=EXCLUDED.last_name, designation=EXCLUDED.designation,
               email=EXCLUDED.email, user_id=coalesce(staff.user_id, EXCLUDED.user_id),
               profile=staff.profile || EXCLUDED.profile, created_at=EXCLUDED.created_at""",
-        (ctx.school, p["employee_no"], p["first_name"], p["last_name"], p["email"], "9845012300", p["designation"],
+        (ctx.school, p["employee_no"], p["first_name"], p["last_name"] or None, p["email"], phone, p["designation"],
          ctx.principal, Jsonb(prof), ctx.at(GO_LIVE, 10)))
     ctx.count("staff (principal)")
 
@@ -233,7 +244,7 @@ def _people(ctx: Ctx) -> None:
         elif "Teacher" in desig:
             prof["reportingTo"] = "Nikhil Jain" if emp != "EMP-102" else "Aditi Joshi"
         elif desig in ("Vice Principal", "Academic Coordinator", "Administrative Officer"):
-            prof["reportingTo"] = f"{PRINCIPAL['first_name']} {PRINCIPAL['last_name']}"
+            prof["reportingTo"] = f"{PRINCIPAL['first_name']} {PRINCIPAL['last_name']}".strip()
         else:
             prof["reportingTo"] = "Kavya Verma"
         if emp == "EMP-110":
