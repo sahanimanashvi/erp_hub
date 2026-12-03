@@ -1,0 +1,27 @@
+{
+  "name": "@skolar/classroom",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./board": "./src/board/index.ts"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "@livekit/components-react": "2.9.24",
+    "livekit-client": "2.22.3",
+    "lucide-react": "^0.446.0",
+    "pdfjs-dist": "4.10.38",
+    "@skolar/api": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "@tanstack/react-query": "^5.56.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0"
+  }
+}

@@ -1,0 +1,14 @@
+# Intentionally empty.
+#
+# This marks mobile/ as its own pnpm workspace root so `pnpm install` here does
+# NOT walk up and adopt ERP_SMS/pnpm-workspace.yaml. Two reasons that matters:
+#
+#   1. This app needs node-linker=hoisted (see .npmrc) because Expo's dependency
+#      graph assumes flat node_modules. That setting is per-install, so sharing a
+#      root would impose it on the six Next.js portals too.
+#   2. The web portals keep their own lockfile and resolution untouched — adding
+#      a mobile app must not change how they build.
+#
+# @skolar/api is still consumed directly from ../packages/shared-api via a
+# `link:` dependency, so the backend contract stays shared and read-only.
+packages: []

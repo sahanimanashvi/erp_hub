@@ -1,0 +1,11 @@
+# Shared Ruff config for all Python (libs + services).
+line-length = 100
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "C4", "SIM"]
+ignore = ["B008"]  # FastAPI Depends() in defaults is idiomatic
+
+[lint.per-file-ignores]
+"**/alembic/**" = ["E501"]
+"**/tests/**" = ["S101"]

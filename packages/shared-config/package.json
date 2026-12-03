@@ -1,0 +1,14 @@
+{
+  "name": "@skolar/config",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "files": ["tailwind-preset.js", "tsconfig.base.json"],
+  "exports": {
+    "./tailwind": "./tailwind-preset.js",
+    "./tsconfig": "./tsconfig.base.json"
+  },
+  "dependencies": {
+    "tailwindcss-animate": "^1.0.7"
+  }
+}

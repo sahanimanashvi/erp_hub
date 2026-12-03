@@ -1,0 +1,304 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Fallback only. next/font sets --font-sans to Plus Jakarta Sans on <html>;
+       this is what renders if that stylesheet has not landed yet. */
+    --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+  html {
+    scroll-behavior: smooth;
+    /* Every page has a sticky bar — the old header (68px) or the redesign's
+       nav (60px, 72 from lg). Without this an #anchor scrolls its target to
+       the very top of the window, i.e. underneath that bar, and the section's
+       eyebrow and the first line of its heading are simply not there. 84
+       clears the tallest of them and leaves a little air. */
+    scroll-padding-top: 84px;
+  }
+  /* The site nav (sb-nav) steps aside while a link scrolls to a section, so
+     there a section lands flush with the top of the window — nothing of the
+     section above it showing. Pages with the old, fixed header keep 84. */
+  html:has(.sb-nav) {
+    scroll-padding-top: 0;
+  }
+  body {
+    /* Dark Navy on White. Sections that want the Light Gray ground set it
+       themselves, so the default page stays white as specified. */
+    @apply bg-white text-ink-900 antialiased;
+  }
+}
+
+@layer components {
+  /* Premium reusable classes */
+  /* Full-bleed content width, matching the hero. Sections span the viewport
+     with responsive side padding; inner blocks keep their own max-widths for
+     readability (headings, pricing grid, etc.). */
+  /* Content stops widening past the 1920 artboard and centres instead. Without
+     the cap, a 2560 display stretches every column while the type stays put,
+     and the whole page reads small and sparse. */
+  .container-x {
+    @apply mx-auto w-full max-w-[1800px] px-6 sm:px-10 lg:px-16 xl:px-24;
+  }
+  .glass {
+    @apply border border-white/60 bg-white/70 shadow-glass backdrop-blur-xl;
+  }
+  /* The highlighted "Skolar Bot" wordmark. The design sets it in flat accent
+     orange against a navy heading, not an indigo gradient — the class name is
+     kept so every existing usage picks the new treatment up untouched. */
+  .text-gradient {
+    @apply text-accent-500;
+  }
+  /* The brand CTA: Primary Orange #F85000, warmed at the left so the button
+     keeps the gradient treatment that was specified. Poppins SemiBold, white.
+     Used by the header's "Login Here" and the hero's primary button. */
+  .btn-accent {
+    @apply bg-gradient-to-r from-accent-400 to-accent-500 font-display font-semibold text-white;
+  }
+  /* Section eyebrow: "— ABOUT US —". Orange, uppercase, tracked out, in a
+     pill with matching hairline. */
+  .eyebrow {
+    @apply inline-flex items-center gap-2 rounded-full border border-accent-200 bg-accent-50 px-5 py-2 text-xs font-bold uppercase tracking-[0.18em] text-accent-500 sm:text-sm;
+  }
+  .surface-grid {
+    background-image:
+      linear-gradient(to right, rgba(0,84,248, 0.06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0,84,248, 0.06) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+}
+
+@layer utilities {
+  /* The Demo button's highlight sweep.
+     Defined here rather than in the shared Tailwind preset: the preset is read
+     by the six portals and the AI apps too, and this is one marketing-site
+     flourish, not a design token they all need. */
+  @keyframes sheen {
+    0%   { transform: translateX(0) skewX(-20deg); }
+    55%  { transform: translateX(420%) skewX(-20deg); }
+    100% { transform: translateX(420%) skewX(-20deg); }
+  }
+  .cta-sheen {
+    animation: sheen 3.2s ease-in-out infinite;
+  }
+  /* An element that pulses forever is exactly what this preference is for. */
+  @media (prefers-reduced-motion: reduce) {
+    .cta-sheen { animation: none; display: none; }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   2026 marketing redesign — motion layer.
+
+   Keyframe names match the design handoff (sb*) so a value can be traced from
+   the artboard to here without translation. Defined in CSS rather than the
+   Tailwind config because most are used once, by name, from an inline
+   `animation` shorthand — a utility class per keyframe would be dead weight.
+
+   Everything here is decoration: prefers-reduced-motion switches the lot off at
+   the bottom, and no layout depends on an animation having run.
+--------------------------------------------------------------------------- */
+@keyframes sbFloat { 0%,100%{transform:translateY(0) rotate(var(--r,0deg))} 50%{transform:translateY(-16px) rotate(var(--r,0deg))} }
+@keyframes sbSpin { to{transform:rotate(360deg)} }
+@keyframes sbTicker { to{transform:translateX(-50%)} }
+@keyframes sbPulse { 0%,100%{opacity:.5} 50%{opacity:1} }
+@keyframes sbBlob { 0%,100%{transform:translate(0,0) scale(1)} 33%{transform:translate(40px,-30px) scale(1.12)} 66%{transform:translate(-30px,25px) scale(.94)} }
+@keyframes sbGrow { from{width:0} }
+@keyframes sbDots { 0%,80%,100%{transform:scale(.6);opacity:.4} 40%{transform:scale(1);opacity:1} }
+@keyframes sbShine { 0%{transform:translateX(-120%) skewX(-20deg)} 100%{transform:translateX(220%) skewX(-20deg)} }
+@keyframes sbRing { 0%{transform:scale(.6);opacity:.8} 100%{transform:scale(1.9);opacity:0} }
+@keyframes sbBounce { 0%,100%{transform:translateY(0)} 50%{transform:translateY(6px)} }
+@keyframes sbTypeIn { from{opacity:0;transform:translateY(10px)} to{opacity:1;transform:none} }
+@keyframes sbOrbit { to{transform:rotate(360deg)} }
+@keyframes sbOrbitR { to{transform:rotate(-360deg)} }
+/* Two identical slide-ins on purpose: alternating the NAME is what restarts the
+   animation when the role panel swaps content but the element persists. */
+@keyframes sbIn1 { from{opacity:0;transform:translateX(40px)} to{opacity:1;transform:none} }
+@keyframes sbIn2 { from{opacity:0;transform:translateX(40px)} to{opacity:1;transform:none} }
+@keyframes sbStep { 0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(29,111,232,0)} 50%{transform:scale(1.08);box-shadow:0 0 0 8px rgba(29,111,232,.15)} }
+@keyframes sbBlink { 0%,100%{opacity:1} 50%{opacity:.25} }
+@keyframes sbStar { 0%,100%{transform:scale(1) rotate(0)} 50%{transform:scale(1.25) rotate(12deg)} }
+
+/* ---------------------------------------------------------------------------
+   Homepage motion upgrade (2026-09-30).
+
+   Additive only: nothing here changes a colour, a size or a position at rest.
+   Every rule animates a transform or an opacity from and BACK TO the design's
+   own value, so a frame with motion switched off is the page exactly as it was
+   drawn. The reduced-motion block at the foot of this file already disables
+   inline `animation` shorthands and [data-reveal]; the extra rules there cover
+   the classes added here.
+--------------------------------------------------------------------------- */
+
+/* Hero headline, word by word. Same sbEnter curve as the rest of the load
+   sequence, so the line arrives as part of it rather than as its own effect. */
+@keyframes sbWord { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+.sb-word { display: inline-block; animation: sbWord .62s cubic-bezier(.2,.8,.2,1) both; }
+
+/* A lighter float than sbFloat (-16px), for something the eye rests on: the
+   hero photograph drifts about a quarter as far, over twice as long. */
+@keyframes sbDrift { 0%,100% { transform: translate3d(0,0,0); } 50% { transform: translate3d(0,-5px,0); } }
+.sb-drift { animation: sbDrift 9s ease-in-out infinite; will-change: transform; }
+
+/* Clouds and a sun that float: a slow sideways sway with a little lift. */
+@keyframes sbCloud { 0%,100% { transform: translate3d(0,0,0); } 50% { transform: translate3d(28px,-8px,0); } }
+.sb-cloud { animation: sbCloud 14s ease-in-out infinite; will-change: transform; }
+
+/* A particle running down a connector. The paths carry pathLength="1", so one
+   dash of 5% and a gap of 95% is a single dot travelling the whole line
+   whatever its real length — no per-path numbers to keep in step. */
+@keyframes sbFlow { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -1; } }
+.sb-flow {
+  stroke-dasharray: .05 .95;
+  stroke-linecap: round;
+  animation: sbFlow 3.2s linear infinite;
+}
+
+/* Background wash. Two brand tints at very low opacity, moving slowly behind
+   the hero; nothing in front of it changes. */
+@keyframes sbWash {
+  0%,100% { transform: translate3d(0,0,0) scale(1); }
+  50%     { transform: translate3d(2.5%,-2%,0) scale(1.08); }
+}
+.sb-wash { animation: sbWash 22s ease-in-out infinite; will-change: transform; }
+
+/* Press. Hover lifts already; this is the other half — a button that gives
+   under the finger. Transform only, so nothing reflows. */
+.sb-press { transition: transform .16s cubic-bezier(.2,.8,.2,1); }
+.sb-press:active { transform: translateY(1px) scale(.975); }
+
+/* The nav's scrolled state: a real shadow instead of the 1px hairline, set by
+   SiteNav from the scroll position. */
+.sb-nav { transition: box-shadow .3s ease, background-color .3s ease, transform .35s cubic-bezier(.2,.8,.2,1); }
+.sb-nav[data-hidden="true"] { transform: translateY(-100%); box-shadow: none; }
+.sb-nav[data-scrolled="true"] { box-shadow: 0 6px 24px rgba(11,27,58,.09); }
+
+/* Mouse parallax: the offset is written to these variables by ParallaxScope,
+   and only elements that opt in with .sb-par read them. */
+.sb-par {
+  transform: translate3d(calc(var(--px,0) * var(--pd,1)), calc(var(--py,0) * var(--pd,1)), 0);
+  transition: transform .45s cubic-bezier(.2,.8,.2,1);
+  will-change: transform;
+}
+
+/* Reading position, across the top of the page. */
+.sb-progress {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 60;
+  height: 3px;
+  width: 100%;
+  transform-origin: 0 50%;
+  transform: scaleX(var(--sb-read, 0));
+  background: linear-gradient(90deg, #1D6FE8, #FF5A00);
+  pointer-events: none;
+}
+
+/* Scroll reveal — armed by useReveal() via <RevealController/> in the root layout. */
+/* Visible by default. Only `.rv-hide` hides, and only useReveal() adds it — to
+   elements still below the screen — so no JS, slow JS or a crashed bundle all
+   leave a complete page rather than a blank one. */
+[data-reveal] {
+  transition: opacity .45s ease, transform .45s cubic-bezier(.2,.8,.2,1);
+}
+[data-reveal].rv-hide { opacity: 0; transform: translateY(20px); }
+
+/* Directional reveals, for pages that want the content to travel in rather
+   than fade: rise (up, out of a soft blur), up, left, right (from outside the
+   column) and zoom. Longer and with a softer landing than the plain reveal. */
+[data-reveal="rise"], [data-reveal="up"], [data-reveal="left"], [data-reveal="right"], [data-reveal="zoom"] {
+  transition: opacity .8s ease, transform 1s cubic-bezier(.16,1,.3,1), filter .8s ease;
+}
+[data-reveal="rise"].rv-hide { transform: translate3d(0,36px,0); filter: blur(8px); }
+[data-reveal="up"].rv-hide { transform: translate3d(0,56px,0); }
+[data-reveal="left"].rv-hide { transform: translate3d(-90px,0,0); }
+[data-reveal="right"].rv-hide { transform: translate3d(90px,0,0); }
+[data-reveal="zoom"].rv-hide { transform: translate3d(0,32px,0) scale(.92); }
+
+/* Above-the-fold entrance (hero art, support bar). A CSS animation, not a JS
+   one: it needs no bundle to finish, so the content cannot be stranded at
+   opacity 0 the way a server-rendered framer `initial` was. */
+@keyframes sbEnter { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: none; } }
+.enter, [data-enter] { animation: sbEnter .5s ease-out both; }
+
+/* The same, travelling in from either side or rising out of a blur. The
+   delay is set per element with the --enter-delay variable. */
+@keyframes sbEnterLeft { from { opacity: 0; transform: translate3d(-70px,0,0); } to { opacity: 1; transform: none; } }
+@keyframes sbEnterRight { from { opacity: 0; transform: translate3d(70px,0,0); } to { opacity: 1; transform: none; } }
+@keyframes sbEnterRise { from { opacity: 0; transform: translate3d(0,30px,0); filter: blur(8px); } to { opacity: 1; transform: none; filter: none; } }
+.enter-left, .enter-right, .enter-rise {
+  animation: sbEnterLeft .95s cubic-bezier(.16,1,.3,1) both;
+  animation-delay: var(--enter-delay, 0ms);
+}
+.enter-right { animation-name: sbEnterRight; }
+.enter-rise { animation-name: sbEnterRise; }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-reveal], [data-reveal].rv-hide { opacity: 1; transform: none; filter: none; transition: none; }
+  .enter, [data-enter], .enter-left, .enter-right, .enter-rise { animation: none !important; }
+  [style*="animation"] { animation: none !important; }
+  /* The motion upgrade, off: each of these rests at the design's own value, so
+     removing the animation leaves the page complete rather than half-played. */
+  .sb-word, .sb-drift, .sb-cloud, .sb-flow, .sb-wash { animation: none !important; opacity: 1; transform: none; }
+  .sb-par { transform: none !important; transition: none; }
+  .sb-press { transition: none; }
+  .sb-press:active { transform: none; }
+  .sb-nav { transition: none; }
+  .sb-progress { display: none; }
+}
+
+/* ---------------------------------------------------------------------------
+   Pointer motion (components/HoverMotion.tsx). Only elements it has measured
+   as cards get .sb-spot, and the glow shows only while the pointer is over
+   one (data-spot="on"). At rest — and for touch and reduced motion, where the
+   component never runs — the card is exactly as drawn.
+--------------------------------------------------------------------------- */
+.sb-spot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .35s ease;
+  background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(29,111,232,.09), transparent 65%);
+}
+.sb-spot-dark::after {
+  background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(255,255,255,.11), transparent 65%);
+}
+.sb-spot[data-spot="on"]::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .sb-spot::after { display: none; }
+}
+
+/* Blog article body (components/blog/Markdown.tsx). A reading measure, the
+   site's navy for text, its blue for links. */
+.blog-prose { color: #1f2a44; font-size: 18px; line-height: 1.75; }
+.blog-prose > * + * { margin-top: 1.15em; }
+.blog-prose > :first-child { margin-top: 0; }
+.blog-prose h2 { margin-top: 2em; font-size: 28px; line-height: 1.25; font-weight: 700; letter-spacing: -.02em; color: #0B1B3A; scroll-margin-top: 96px; }
+.blog-prose h3 { margin-top: 1.7em; font-size: 22px; line-height: 1.3; font-weight: 700; color: #0B1B3A; }
+.blog-prose h4 { margin-top: 1.5em; font-size: 18px; font-weight: 700; color: #0B1B3A; }
+.blog-prose a { color: #1D6FE8; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.blog-prose a:hover { text-decoration-thickness: 2px; }
+.blog-prose strong { color: #0B1B3A; font-weight: 700; }
+.blog-prose ul, .blog-prose ol { padding-left: 1.4em; }
+.blog-prose ul { list-style: disc; }
+.blog-prose ol { list-style: decimal; }
+.blog-prose li + li { margin-top: .45em; }
+.blog-prose li::marker { color: #1D6FE8; }
+.blog-prose blockquote { border-left: 4px solid #F26A21; background: #FFF8F3; border-radius: 0 14px 14px 0; padding: 14px 22px; color: #0B1B3A; font-size: 19px; font-weight: 500; }
+.blog-prose blockquote > * + * { margin-top: .6em; }
+.blog-prose code { background: #F1F4FA; border-radius: 6px; padding: .12em .4em; font-size: .88em; }
+.blog-prose pre { background: #0B1B3A; color: #E6ECF8; border-radius: 16px; padding: 18px 20px; overflow-x: auto; font-size: 14.5px; line-height: 1.6; }
+.blog-prose pre code { background: none; padding: 0; color: inherit; }
+.blog-prose img { border-radius: 16px; max-width: 100%; height: auto; }
+.blog-prose figure img { width: 100%; }
+.blog-prose figcaption { margin-top: 10px; text-align: center; font-size: 14px; color: #64748b; }
+.blog-prose hr { border: 0; height: 1px; background: #E5EAF3; margin: 2.2em 0; }
+@media (max-width: 640px) {
+  .blog-prose { font-size: 17px; }
+  .blog-prose h2 { font-size: 24px; }
+  .blog-prose h3 { font-size: 20px; }
+}

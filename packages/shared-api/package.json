@@ -1,0 +1,13 @@
+{
+  "name": "@skolar/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "zod": "^3.23.0"
+  },
+  "peerDependencies": {
+    "@tanstack/react-query": "^5.56.0"
+  }
+}

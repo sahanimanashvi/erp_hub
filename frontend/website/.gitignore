@@ -1,0 +1,5 @@
+
+# The APK is ~60 MB and rebuilt per release — host it, do not commit it.
+# lib/site.ts reads NEXT_PUBLIC_APK_URL when the file lives elsewhere.
+public/downloads/*.apk
+public/downloads/*.dmg

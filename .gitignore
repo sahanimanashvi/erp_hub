@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+# Redis writes its snapshot into whatever directory the server was started
+# from, so running the stack locally drops a dump.rdb in the tree.
+dump.rdb
+.next/
+out/
+dist/
+.turbo/
+*.tsbuildinfo
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+!.env.production.example
+*.pem
+*.key
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Docker / data
+pgdata/
+redisdata/
+infra/data/
+infra/mosquitto/passwd
+infra/SERVICES.md
+*.log
+
+# build artifacts
+build/
+*.egg-info/
+
+# Locally-installed JDK — 371MB of vendor binaries, not part of the app.
+oracleJdk-*.jdk/
+*.jdk/
+dump.rdb

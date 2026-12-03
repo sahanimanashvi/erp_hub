@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "Skolar",
+    "slug": "skolar-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "skolar",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "resizeMode": "contain",
+      "backgroundColor": "#0054F8"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.skolar.mobile",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      }
+    },
+    "android": {
+      "package": "com.skolar.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#0054F8"
+      },
+      "usesCleartextTraffic": true
+    },
+    "plugins": ["expo-router", "expo-secure-store", "expo-font"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

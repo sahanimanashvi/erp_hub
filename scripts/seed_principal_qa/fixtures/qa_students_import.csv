@@ -1,0 +1,4 @@
+Admission No,First Name,Last Name,Gender,Date of Birth,Roll No,Class,Section,Guardian Name,Guardian Phone,Guardian Email,Prior Dues
+QA-IMP-001,Imported,Alpha,Male,2013-04-10,71,QA Fees,A,QA Guardian Alpha,9876540001,qa.alpha@example.com,0
+QA-IMP-002,Imported,Beta,Female,2013-05-11,72,QA Fees,A,QA Guardian Beta,9876540002,qa.beta@example.com,500
+QA-IMP-003,Imported,Gamma,Male,2013-06-12,73,Class 99,A,QA Guardian Gamma,9876540003,qa.gamma@example.com,0

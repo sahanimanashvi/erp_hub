@@ -1,0 +1,95 @@
+"use client";
+
+import { AlertCircle, Inbox, Loader2 } from "lucide-react";
+import { cn } from "@skolar/ui";
+import type { ReactNode } from "react";
+
+export function PageHeader({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {
+  return (
+    <div className="mb-8 flex items-start justify-between gap-4">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-ink-900">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+export function Card({ className, children }: { className?: string; children: ReactNode }) {
+  return (
+    <div className={cn("rounded-2xl border border-slate-100 bg-white p-6 shadow-soft", className)}>
+      {children}
+    </div>
+  );
+}
+
+export function StatCard({
+  label,
+  value,
+  icon,
+  accent = "brand",
+}: {
+  label: string;
+  value: ReactNode;
+  icon: ReactNode;
+  accent?: "brand" | "green" | "amber";
+}) {
+  const accents = {
+    brand: "bg-brand-50 text-brand-600",
+    green: "bg-emerald-50 text-emerald-600",
+    amber: "bg-amber-50 text-amber-600",
+  } as const;
+  return (
+    <Card className="flex items-center gap-4">
+      <span className={cn("grid h-12 w-12 place-items-center rounded-xl", accents[accent])}>
+        {icon}
+      </span>
+      <div>
+        <p className="text-2xl font-bold text-ink-900">{value}</p>
+        <p className="text-sm text-slate-500">{label}</p>
+      </div>
+    </Card>
+  );
+}
+
+export function Spinner() {
+  return (
+    <div className="grid place-items-center py-20">
+      <Loader2 className="h-7 w-7 animate-spin text-brand-600" />
+    </div>
+  );
+}
+
+export function EmptyState({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <div className="grid place-items-center rounded-2xl border border-dashed border-slate-200 py-16 text-center">
+      <Inbox className="h-8 w-8 text-slate-300" />
+      <p className="mt-3 font-medium text-slate-700">{title}</p>
+      {hint && <p className="mt-1 text-sm text-slate-400">{hint}</p>}
+    </div>
+  );
+}
+
+export function ErrorState({ message }: { message: string }) {
+  return (
+    <div className="flex items-center gap-3 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
+      <AlertCircle className="h-5 w-5 shrink-0" />
+      {message}
+    </div>
+  );
+}
+
+export function Badge({ children, tone = "slate" }: { children: ReactNode; tone?: "slate" | "green" | "amber" | "brand" }) {
+  const tones = {
+    slate: "bg-slate-100 text-ink-700",
+    green: "bg-emerald-100 text-emerald-700",
+    amber: "bg-amber-100 text-amber-700",
+    brand: "bg-brand-100 text-brand-700",
+  } as const;
+  return (
+    <span className={cn("inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium", tones[tone])}>
+      {children}
+    </span>
+  );
+}

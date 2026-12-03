@@ -1,0 +1,89 @@
+/*
+ * One look for every data table in the portals (principal, staff, parent,
+ * student, super admin): a full grid of light rules, a grey header band with
+ * dark Title Case labels, the same cell padding everywhere, a row tint on
+ * hover and figures that line up in their columns.
+ *
+ * Each screen still writes its own table markup and classes; this sheet sits
+ * over them, so no screen's behaviour, data or buttons change. Alignment
+ * (text-right on amounts and actions) and cell colours stay with the screen.
+ *
+ * Left alone:
+ *   - documents inside `.print-root` (receipts, payslips, certificates, hall
+ *     tickets, report cards): they keep the look they were designed with;
+ *   - any table marked `data-table="own"`, for a grid that draws itself.
+ *
+ * The `:not()` selector is also what lets these rules win over a cell's own
+ * padding and text utilities (`px-4`, `uppercase`, `text-slate-400`) without
+ * !important.
+ */
+
+table:not(.print-root table):not([data-table="own"]) {
+  border-collapse: collapse;
+  border: 1px solid #e2e8f0;
+  background-color: #fff;
+}
+
+/* Header band. */
+table:not(.print-root table):not([data-table="own"]) > thead > tr > :is(th, td) {
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 0;
+  padding: 0.75rem 0.875rem;
+  color: #1e293b;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  letter-spacing: 0;
+  text-transform: none;
+  vertical-align: middle;
+}
+
+/* A label on one line ("Date of Birth", not three stacked words). Only where
+   the table already scrolls sideways; elsewhere a long label may still wrap,
+   so a table never pushes past its card. */
+:is(.overflow-x-auto, .overflow-auto, .overflow-x-scroll) > table:not(.print-root table):not([data-table="own"]) > thead > tr > :is(th, td) {
+  white-space: nowrap;
+}
+/* The same for values in a scrolling table: a name, a date or an amount stays
+   on one line and the table scrolls, rather than "13 Feb / 2022" in a squeezed
+   column. A cell whose screen set its own width or wrapping keeps it. */
+:is(.overflow-x-auto, .overflow-auto, .overflow-x-scroll) > table:not(.print-root table):not([data-table="own"]) > tbody > tr > td:not([class*="max-w-"]):not([class*="whitespace-"]):not([class*="break-"]):not([colspan]) {
+  white-space: nowrap;
+}
+
+/* Body and totals rows. */
+table:not(.print-root table):not([data-table="own"]) > :is(tbody, tfoot) > tr > :is(td, th) {
+  border: 1px solid #e2e8f0;
+  padding: 0.625rem 0.875rem;
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A row header written as <th> in the body reads as a label, not a heading. */
+table:not(.print-root table):not([data-table="own"]) > tbody > tr > th {
+  color: #1e293b;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+table:not(.print-root table):not([data-table="own"]) > tbody > tr {
+  transition: background-color 120ms ease;
+}
+table:not(.print-root table):not([data-table="own"]) > tbody > tr:hover {
+  background-color: #f8fafc;
+}
+
+/* Totals sit on the same grey as the header, so a sum reads as part of the frame. */
+table:not(.print-root table):not([data-table="own"]) > tfoot > tr > :is(td, th) {
+  background-color: #f8fafc;
+  color: #1e293b;
+  font-weight: 600;
+}
+
+@media print {
+  table:not(.print-root table):not([data-table="own"]) > tbody > tr:hover {
+    background-color: transparent;
+  }
+}

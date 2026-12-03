@@ -1,0 +1,42 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    // Strictness mirrors packages/shared-config/tsconfig.base.json so mobile does
+    // not fork the monorepo's standards. noUncheckedIndexedAccess in particular is
+    // kept ON deliberately — @skolar/api returns Page<T> everywhere and indexing
+    // items[0] should surface as possibly-undefined.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "forceConsistentCasingInFileNames": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    // NOT inherited from the web base: `lib: ["dom"]` would let window/document
+    // typecheck and then crash at runtime, and `jsx: "preserve"` is Next-specific.
+    "jsx": "react-jsx",
+    "lib": [
+      "ES2022"
+    ],
+    "types": [
+      "expo/types",
+      "nativewind/types"
+    ],
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    }
+  },
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    ".expo/types/**/*.ts",
+    "expo-env.d.ts",
+    "nativewind-env.d.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

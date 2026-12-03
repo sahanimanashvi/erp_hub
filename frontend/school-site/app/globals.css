@@ -1,0 +1,19 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --font-sans: "Inter", system-ui, sans-serif;
+    /* Defaults for a school that has not customised its theme. Overridden
+       per-request by the inline style in layout.tsx, which reads the school's
+       saved theme — Tailwind cannot know these at build time. Values are bare
+       "R G B" triples so Tailwind's <alpha-value> syntax works. */
+    --site-accent: 29 78 216;
+    --site-ink: 15 23 42;
+    --site-surface: 248 250 252;
+  }
+  body {
+    @apply antialiased;
+  }
+}

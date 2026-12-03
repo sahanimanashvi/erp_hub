@@ -1,0 +1,86 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --font-sans: "Inter", system-ui, sans-serif;
+  }
+  html {
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-haze text-ink-900 antialiased;
+  }
+  /* Headings in the brand's display face and Dark Navy ink — the same treatment
+     the marketing hero uses, so the site and the product read as one brand. */
+  h1, h2, h3 { @apply font-display text-ink-900; }
+}
+
+@layer components {
+  .surface-grid {
+    background-image:
+      linear-gradient(to right, rgba(0, 84, 248, 0.06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0, 84, 248, 0.06) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+}
+
+@layer components {
+  /* The brand CTA, lifted from the website: Primary Orange gradient, Poppins
+     SemiBold, white. Reserved for a screen's single main action. */
+  .btn-accent {
+    @apply bg-gradient-to-r from-accent-400 to-accent-500 font-display font-semibold text-white;
+  }
+}
+
+/*  Printing.
+ *
+ *  The stylesheet defined exactly one hiding rule, Tailwind's `print:hidden`,
+ *  and it was applied to two buttons inside the payslip modal and to nothing
+ *  else — not the sidebar, not the top bar, not the AI chat widget. Printing
+ *  any screen therefore produced the navigation rail down the left of the page
+ *  and the chat bubble over the corner of it.
+ *
+ *  Driven by a data attribute rather than a utility class on each element, so
+ *  chrome added later is covered by tagging it once rather than by remembering
+ *  a class — the thing that was forgotten the first time.
+ *
+ *  `lg:pl-64` on the content wrapper reserves the rail's width, so hiding the
+ *  rail without also removing that padding would print every page indented by
+ *  256px with nothing in the gap.  */
+@media print {
+  [data-app-chrome] {
+    display: none !important;
+  }
+  [data-app-content] {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+  body {
+    background: #fff !important;
+  }
+  /* Cards are page furniture on screen and noise on paper. */
+  .shadow-soft, .shadow-md, .shadow-xl, .shadow-lg {
+    box-shadow: none !important;
+  }
+  /* A table split across a page break is unreadable; keep rows whole. */
+  tr, li {
+    break-inside: avoid;
+  }
+}
+
+/* A full-screen dialog opens beside the sidebar and under the top bar, so both
+   stay in view. The app shell marks <html data-shell> while it is mounted;
+   anywhere else (sign-in) the variables are unset and a dialog fills the screen. */
+:root[data-shell] {
+  --top-h: 4rem;
+}
+@media (min-width: 1024px) {
+  :root[data-shell] {
+    --nav-w: 16rem;
+  }
+  :root[data-shell="rail"] {
+    --nav-w: 4rem;
+  }
+}

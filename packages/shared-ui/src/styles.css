@@ -1,0 +1,26 @@
+/* Shared design-system base layer. Apps import this once. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --font-sans: "Inter", system-ui, sans-serif;
+  }
+  body {
+    @apply bg-haze text-ink-900 antialiased;
+  }
+  /* Headings in the brand's display face and Dark Navy ink — the treatment the
+     marketing hero uses, so the site and the product read as one brand. */
+  h1, h2, h3 {
+    @apply font-display text-ink-900;
+  }
+}
+
+@layer components {
+  /* The brand CTA, lifted from the website: Primary Orange gradient, Poppins
+     SemiBold, white. Reserved for a screen's single main action. */
+  .btn-accent {
+    @apply bg-gradient-to-r from-accent-400 to-accent-500 font-display font-semibold text-white;
+  }
+}

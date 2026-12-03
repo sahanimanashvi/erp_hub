@@ -1,0 +1,226 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+@layer base {
+  :root { --font-sans: "Inter", system-ui, sans-serif; }
+  /* Stop iOS Safari from inflating type in landscape, and keep long unbroken
+     strings (emails, IDs, ₹ amounts) from forcing a horizontal scrollbar. */
+  html { -webkit-text-size-adjust: 100%; }
+  body { @apply bg-haze text-ink-900 antialiased; overflow-wrap: break-word; }
+  /* Headings in the brand's display face and Dark Navy ink — the same treatment
+     the marketing hero uses, so the site and the product read as one brand. */
+  h1, h2, h3 { @apply font-display text-ink-900; }
+
+  /* Keyboard focus has to be visible on EVERY control, not only the ones whose
+     component happened to carry a focus: utility. Text inputs had a ring;
+     buttons, links, sidebar items, tabs and icon controls had nothing at all, so
+     tabbing through a screen was invisible. This is the floor.
+
+     :where() keeps the specificity at zero, so a component that draws its own
+     (nicer) focus treatment still wins, and :focus-visible means a mouse click
+     never paints a ring — only keyboard focus does. */
+  /* Tailwind's `outline-none` sits on every text field in the portal (it is baked
+     into the shared `inp` class each screen defines), and what it leaves behind
+     is a brand-100 ring — 1.2:1 against white, i.e. no indicator at all for a
+     keyboard user. Put a real outline back, for keyboard focus only; the class
+     still does its job for a mouse click. The extra class in the selector is
+     what lets this win over `.outline-none` without !important. */
+  :is(input, select, textarea).outline-none:focus-visible {
+    outline: 2px solid theme(colors.brand.600);
+    outline-offset: 1px;
+  }
+
+  :where(a[href], area, button, input, select, textarea, summary,
+         [role="button"], [role="tab"], [role="link"], [role="menuitem"],
+         [role="switch"], [role="checkbox"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid theme(colors.brand.600);
+    outline-offset: 2px;
+    border-radius: 0.5rem;
+  }
+
+  /* A dialog, an option list or a menu keeps its scrolling to itself (Principal
+     BUG-001). Without this the wheel carried on past the end of a dropdown's
+     list or a full-screen form and scrolled the page behind it, so the page sat
+     at its bottom once the dropdown or form closed. :where() keeps it at zero
+     specificity; overscroll-behavior only acts on boxes that scroll. */
+  :where([role="dialog"], [role="dialog"] *, [role="listbox"], [role="menu"]) {
+    overscroll-behavior: contain;
+  }
+  /* ...but a box that only CLIPS (overflow: hidden - a card, a truncated line)
+     is a scroll container too, one the wheel cannot scroll; with `contain` it
+     kept the wheel from the dialog's own scroll box behind it, so the Print ID
+     Cards sheet scrolled only with the pointer beside the cards, never over
+     them (Principal sheet round 11, BUG-166). It passes the wheel on. */
+  :where([role="dialog"] .overflow-hidden, [role="dialog"] .truncate, [role="dialog"] [class*="line-clamp-"]) {
+    overscroll-behavior: auto;
+  }
+}
+/* The shell's loading bar (components/shell/LoadingBar.tsx) sweeps a short
+   segment across the track — an indeterminate progress bar, because a query has
+   no percentage to report. */
+@keyframes loading-sweep {
+  0%   { transform: translateX(-100%); }
+  50%  { transform: translateX(150%); }
+  100% { transform: translateX(-100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* No sweeping for anyone who asked for less motion — the bar still shows. */
+  .animate-\[loading-sweep_1\.1s_ease-in-out_infinite\] { animation: none; width: 100%; }
+}
+
+/* The sidebar's School Setup button breathes — a soft green glow and a slight
+   fade — while the school still has required setup left. */
+@keyframes setup-blink {
+  0%, 100% { opacity: 1;    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45); }
+  50%      { opacity: 0.82; box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+}
+.setup-blink { animation: setup-blink 1.8s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .setup-blink { animation: none; }
+}
+
+@layer components {
+  /* The brand CTA, lifted from the website: Primary Orange gradient, Poppins
+     SemiBold, white. Reserved for a screen's single main action, exactly as the
+     hero reserves it for "Get Started". */
+  .btn-accent {
+    @apply bg-gradient-to-r from-accent-400 to-accent-500 font-display font-semibold text-white;
+  }
+}
+@layer components {
+  .surface-grid {
+    background-image:
+      linear-gradient(to right, rgba(0, 84, 248, 0.06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0, 84, 248, 0.06) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Status pills, risk pills and chart labels at WCAG AA.
+
+   The portal writes its status colours as Tailwind pairs — `bg-emerald-50
+   text-emerald-600`, `bg-amber-50 text-amber-600`, `bg-slate-100
+   text-slate-400` — several hundred times across sixty screens. Measured
+   against their own background, most of the -500/-600 text shades land between
+   2.3:1 and 4.4:1, under the 4.5:1 AA needs for text this size: "Present" on an
+   emerald pill was 3.6, "Pending" on an amber one 3.1, the dashboard's chart
+   axis labels 2.8, and a grey "Inactive" pill 2.3.
+
+   The shade, not the markup, is what is wrong, so it is corrected here once
+   rather than in sixty files: each of these text utilities moves one step down
+   its own ramp, keeping the hue (and therefore the status coding) exactly as
+   designed. The `-700` shades were already passing and are untouched, as are
+   hover/active variants and every background.
+
+   Two deliberate exceptions:
+    * `text-brand-600` is the product's primary blue and passes everywhere
+      except on a `brand-100` tint, so only that PAIRING is darkened.
+    * `text-slate-500` is the body's muted copy and passes on white; only its
+      use on a tinted pill is corrected.
+   -------------------------------------------------------------------------- */
+@layer utilities {
+  /* Status ramps: one step down, hue kept. */
+  .text-emerald-500, .text-emerald-600 { color: #047857; }  /* emerald-700 */
+  .text-green-500,   .text-green-600   { color: #15803d; }  /* green-700   */
+  .text-teal-500,    .text-teal-600    { color: #0f766e; }  /* teal-700    */
+  .text-amber-500,   .text-amber-600   { color: #b45309; }  /* amber-700   */
+  .text-orange-500,  .text-orange-600  { color: #c2410c; }  /* orange-700  */
+  .text-rose-500,    .text-rose-600    { color: #be123c; }  /* rose-700    */
+  .text-red-500,     .text-red-600     { color: #b91c1c; }  /* red-700     */
+  .text-pink-500,    .text-pink-600    { color: #be185d; }  /* pink-700    */
+  .text-sky-500,     .text-sky-600     { color: #0369a1; }  /* sky-700     */
+  .text-blue-600                       { color: #1d4ed8; }  /* blue-700    */
+
+  /* The muted grey tier. slate-400 is 2.8:1 on white — it fails as text AND as
+     an icon — so it moves to a slate that clears 4.5:1 on every ground the
+     portal puts it on. */
+  .text-slate-400 { color: #5a687e; }
+
+  /* The brand mid-tone reads at 4.4:1 on the sidebar's slate-50 ground — one
+     step to the primary blue itself clears it, and it is the same hue. */
+  .text-brand-500 { color: #0054F8; }
+
+  /* These two pass on their own, and only fall short on a tinted pill. */
+  .bg-slate-100 .text-slate-500, .bg-slate-100.text-slate-500,
+  .bg-slate-50 .text-slate-500,  .bg-slate-50.text-slate-500 { color: #475569; }
+  .bg-brand-100.text-brand-600,  .bg-brand-100 .text-brand-600 { color: #0036AA; }
+}
+
+/* Printing a report: only the report itself goes to paper. The shell (sidebar
+   rail/drawer, sticky topbar, floating assistant) and every action control
+   (buttons, date pickers) are suppressed, and the page uses the full width. */
+@media print {
+  aside, header, nav, button, input, select, textarea,
+  .print\:hidden, [data-print="hide"] { display: none !important; }
+  main { padding: 0 !important; }
+  body { background: #fff !important; }
+  .lg\:pl-64, .lg\:pl-16 { padding-left: 0 !important; }
+}
+
+/* Print isolation for a single document (certificate preview, voucher…).
+   The shell rules above hide the chrome by element, but a preview that opens in
+   a dialog still prints the page behind it, its dim backdrop and its own 90vh
+   scroll box — so the certificate came out clipped on a grey page. A screen
+   that owns the sheet adds `print-isolate` to <body> and marks the one element
+   that should print with `print-root`: everything else is made invisible (not
+   display:none, which would collapse the dialog's own positioning) and the
+   target is laid out from the top-left of the sheet at full width. */
+@media print {
+  @page { margin: 12mm; }
+  body.print-isolate * { visibility: hidden !important; }
+  body.print-isolate .print-root,
+  body.print-isolate .print-root * { visibility: visible !important; }
+  /* Invisible is not gone: the hidden page still took up its height, so a
+     one-page report came out with blank pages after it (Principal BUG-270).
+     Whatever is neither the sheet, inside it, nor holding it is taken out of
+     the layout; the sheet's own ancestors stay, so a dialog keeps its place. */
+  body.print-isolate *:not(.print-root):not(:has(.print-root)):not(.print-root *) { display: none !important; }
+  body.print-isolate :has(> .print-root), body.print-isolate :has(.print-root) {
+    min-height: 0 !important; height: auto !important; overflow: visible !important;
+  }
+  /* Tiles, badges and chart colours print as they look, not washed to white. */
+  body.print-isolate .print-root, body.print-isolate .print-root * {
+    -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;
+  }
+  /* A document with its own look (ID cards, receipts, certificates, hall
+     tickets) prints without the shared letterhead around it; PrintLetterhead
+     sets this class as the print starts. */
+  body.print-own-look [data-print-letterhead] { display: none !important; }
+  /* A table row is not split across two sheets. */
+  body.print-isolate .print-root tr { break-inside: avoid; }
+  body.print-isolate .print-root {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}
+
+/* A full-screen dialog opens beside the sidebar and under the top bar, so both
+   stay in view. The app shell marks <html data-shell> while it is mounted;
+   anywhere else (sign-in) the variables are unset and a dialog fills the screen. */
+:root[data-shell] {
+  --top-h: 4rem;
+}
+@media (min-width: 1024px) {
+  :root[data-shell] {
+    --nav-w: 16rem;
+  }
+  :root[data-shell="rail"] {
+    --nav-w: 4rem;
+  }
+}
+/* Inside the staff portal's School office frame (lib/office-frame.ts) there is
+   no sidebar or top bar here: a full-screen dialog fills the frame. */
+:root[data-shell="frame"] {
+  --top-h: 0rem;
+  --nav-w: 0rem;
+}

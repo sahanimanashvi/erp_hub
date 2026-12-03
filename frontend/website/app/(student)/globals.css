@@ -1,0 +1,16 @@
+@import "@skolar/ui/styles.css";
+
+/* A full-screen dialog opens beside the sidebar and under the top bar, so both
+   stay in view. The app shell marks <html data-shell> while it is mounted;
+   anywhere else (sign-in) the variables are unset and a dialog fills the screen. */
+:root[data-shell] {
+  --top-h: 4rem;
+}
+@media (min-width: 1024px) {
+  :root[data-shell] {
+    --nav-w: 16rem;
+  }
+  :root[data-shell="rail"] {
+    --nav-w: 4rem;
+  }
+}

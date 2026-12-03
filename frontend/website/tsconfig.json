@@ -1,0 +1,42 @@
+{
+  "extends": "@skolar/config/tsconfig",
+  "compilerOptions": {
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "paths": {
+      "@/*": [
+        "./*"
+      ],
+      "@super-admin/*": [
+        "./portals/super-admin/*"
+      ],
+      "@parent/*": [
+        "./portals/parent/*"
+      ],
+      "@student/*": [
+        "./portals/student/*"
+      ],
+      "@staff/*": [
+        "./portals/staff/*"
+      ],
+      "@principal/*": [
+        "./portals/principal/*"
+      ]
+    },
+    "allowJs": true,
+    "noEmit": true
+  },
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts",
+    ".next-build/types/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

@@ -1,0 +1,97 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+@layer base {
+  :root { --font-sans: "Inter", system-ui, sans-serif; }
+  body {
+    @apply bg-haze text-ink-900 antialiased; }
+  /* Headings in the brand's display face and Dark Navy ink — the same treatment
+     the marketing hero uses, so the site and the product read as one brand. */
+  h1, h2, h3 { @apply font-display text-ink-900; }
+}
+@layer components {
+  .surface-grid {
+    background-image:
+      linear-gradient(to right, rgba(0, 84, 248, 0.06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0, 84, 248, 0.06) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+}
+
+@layer components {
+  /* The brand CTA, lifted from the website: Primary Orange gradient, Poppins
+     SemiBold, white. Reserved for a screen's single main action. */
+  .btn-accent {
+    @apply bg-gradient-to-r from-accent-400 to-accent-500 font-display font-semibold text-white;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Print
+   ---------------------------------------------------------------------------
+   "Export as PDF" on the Reports screen opens the browser's print dialog —
+   there is no server-side PDF renderer — so what prints IS the page. Without
+   these rules that meant the sidebar, the sticky top bar, the floating
+   assistant launcher and every toast were printed over the report, and a wide
+   data table was clipped at the paper edge instead of wrapping.
+
+   `data-print-hide` is the opt-out marker for chrome; anything inside
+   `.print-surface` is the document itself.
+   --------------------------------------------------------------------------- */
+@media print {
+  /* Ink, not screen paint: coloured panels waste toner and grey out the type. */
+  :root { color-scheme: light; }
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  /* App chrome. None of it means anything on paper. */
+  [data-print-hide],
+  aside,
+  header,
+  nav,
+  button,
+  [role="alert"] {
+    display: none !important;
+  }
+
+  /* The sidebar reserves a 16rem gutter on the page container; reclaim it. */
+  .lg\:pl-64 { padding-left: 0 !important; }
+  main { padding: 0 !important; }
+
+  /* Cards print as plain blocks — no shadow, no rounded frame, no page break
+     through the middle of a table row. */
+  .shadow-soft, .shadow-sm, .shadow-lg, .shadow-xl, .shadow-2xl { box-shadow: none !important; }
+  table { break-inside: auto; }
+  thead { display: table-header-group; }   /* repeat headers across pages */
+  tr, img { break-inside: avoid; }
+
+  /* A table that scrolls sideways on screen must WRAP on paper — an
+     overflow container simply clips at the paper edge and the columns past it
+     are silently lost. */
+  .overflow-x-auto {
+    overflow: visible !important;
+  }
+  table { width: 100% !important; min-width: 0 !important; font-size: 10pt; }
+  td, th { word-break: break-word; }
+
+  a[href]::after { content: ""; }          /* don't append URLs mid-sentence */
+
+  @page { margin: 14mm; }
+}
+
+/* A full-screen dialog opens beside the sidebar and under the top bar, so both
+   stay in view. The app shell marks <html data-shell> while it is mounted;
+   anywhere else (sign-in) the variables are unset and a dialog fills the screen. */
+:root[data-shell] {
+  --top-h: 4rem;
+}
+@media (min-width: 1024px) {
+  :root[data-shell] {
+    --nav-w: 16rem;
+  }
+  :root[data-shell="rail"] {
+    --nav-w: 4rem;
+  }
+}
