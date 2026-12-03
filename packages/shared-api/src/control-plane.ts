@@ -316,7 +316,7 @@ export const cp = {
     profile?: Record<string, unknown> | null;
   }) => apiFetch<{ school: { id: string; name: string; slug: string }; admin_email: string; admin_existed: boolean;
     password_set: boolean; temp_password: string | null; emailed: boolean; profile_seeded?: boolean;
-    logo_saved?: boolean }>("/api/cp/schools/provision", json("POST", body)),
+    logo_saved?: boolean; login_url?: string | null }>("/api/cp/schools/provision", json("POST", body)),
 
   // ---- AI ----
   aiStatus: () => apiFetch<{ ready: boolean; reason: string | null; default_model?: string; provider?: string; cell_secret_set: boolean }>("/api/cp/ai/status"),

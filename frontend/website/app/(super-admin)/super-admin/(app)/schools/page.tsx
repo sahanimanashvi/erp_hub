@@ -1184,6 +1184,8 @@ function AddSchoolModal({
       emailed: boolean;
       /** A logo was picked and the school's profile did not take it. */
       logoLost: boolean;
+      /** The school's own sign-in page, when every school has its own address. */
+      loginUrl: string | null;
     } | null
   >(null);
   // What the platform already knows about the owner email typed above. Checked
@@ -1361,6 +1363,7 @@ function AddSchoolModal({
         emailed: res.emailed === true,
         // An older school server does not know the logo and says nothing.
         logoLost: !!logo && res.logo_saved !== true,
+        loginUrl: res.login_url ?? null,
       });
     } catch (err) {
       setError(errMsg(err));
@@ -1400,7 +1403,11 @@ function AddSchoolModal({
                   {created.emailed
                     ? "These have also been emailed to the principal."
                     : "These were not emailed (email delivery is off or failed). Give them to the principal yourself."}{" "}
-                  They sign in at the Principal portal, then change the password from Settings → Security.
+                  {created.loginUrl ? (
+                    <>They sign in at <a href={created.loginUrl} target="_blank" rel="noreferrer" className="font-semibold text-brand-600 underline">{created.loginUrl}</a>, then change the password from Settings → Security.</>
+                  ) : (
+                    "They sign in at the Principal portal, then change the password from Settings → Security."
+                  )}
                 </p>
                 <div className="mt-3 space-y-2.5">
                   {([["Login email", created.email], ["Password", created.password]] as [string, string][]).map(([k, v]) => (

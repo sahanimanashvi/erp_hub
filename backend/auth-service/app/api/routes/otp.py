@@ -8,14 +8,16 @@ else runs (rate limiters included).
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, Response
+from skolar_common import sites
 from skolar_common.exceptions import NotFoundError
 from skolar_common.ratelimit import RateLimiter
 
 from app.api.cookies import set_auth_cookies
-from app.api.deps import get_auth_service
+from app.api.deps import get_auth_service, get_session
 from app.schemas import MessageOut, OtpRequest, OtpVerifyRequest, TokenPair
 from app.services.auth_service import AuthService
 from app.settings import AuthSettings, get_settings
+from app.site_binding import binding_for, db_lookup
 
 
 def _require_otp_enabled(settings: AuthSettings = Depends(get_settings)) -> None:
@@ -48,9 +50,17 @@ async def verify_otp(
     request: Request,
     response: Response,
     svc: AuthService = Depends(get_auth_service),
+    session=Depends(get_session),
     settings: AuthSettings = Depends(get_settings),
 ) -> TokenPair:
-    _, access, refresh = await svc.otp_login(identifier=str(body.identifier), code=body.code)
+    site, lookup = sites.request_site(request), db_lookup(session)
+
+    async def binder(user):
+        return await binding_for(user, site, lookup)
+
+    _, access, refresh = await svc.otp_login(
+        identifier=str(body.identifier), code=body.code, binder=binder,
+    )
     set_auth_cookies(response, access=access, refresh=refresh, settings=settings,
                      request=request)
     return TokenPair(access_token=access, refresh_token=refresh,

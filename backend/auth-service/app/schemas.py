@@ -63,6 +63,37 @@ class TokenPair(BaseModel):
     expires_in: int  # access-token lifetime in seconds
 
 
+class TwoFactorChallenge(BaseModel):
+    """A right password for an account that also needs an authenticator code.
+
+    No session yet: send ``challenge`` with the code to /api/auth/login/2fa.
+    ``setup``: the account has no authenticator yet; /api/auth/2fa/setup makes one.
+    """
+
+    mfa_required: bool = True
+    challenge: str
+    setup: bool
+    expires_in: int
+
+
+class TwoFactorLogin(BaseModel):
+    challenge: str = Field(min_length=1, max_length=4096)
+    code: str = Field(min_length=6, max_length=12)
+
+
+class TwoFactorSetupRequest(BaseModel):
+    challenge: str = Field(min_length=1, max_length=4096)
+
+
+class TwoFactorSetupOut(BaseModel):
+    """The new secret, and the otpauth:// address its QR code shows."""
+
+    secret: str
+    otpauth_uri: str
+    account: str
+    issuer: str
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -77,29 +108,3 @@ class UserOut(BaseModel):
 
 class MessageOut(BaseModel):
     message: str
-
-
-class DemoVisitorIn(BaseModel):
-    """What we ask at the demo door. Deliberately short: every extra field is a
-    visitor who closes the tab instead of trying the product."""
-
-    name: str = Field(min_length=1, max_length=200)
-    email: EmailStr
-    phone: str | None = Field(default=None, max_length=32)
-    school_name: str | None = Field(default=None, max_length=200)
-    source: str = "form"
-
-
-class DemoVisitorOut(BaseModel):
-    """The metering identity, handed back to the browser.
-
-    ``identity_token`` authorises nothing — see app/api/routes/demo.py. It only
-    tells the backend which visitor's credits to count against.
-    """
-
-    identity_token: str
-    visitor_id: str
-    name: str
-    email: str
-    returning: bool
-    expires_in: int

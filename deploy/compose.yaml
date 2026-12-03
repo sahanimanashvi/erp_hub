@@ -1,0 +1,258 @@
+# Skolar ERP: the whole platform on one server, data included.
+#
+# This file is deploy/compose.yaml in the repository; ./erp copies it to the top
+# of the deployment folder, where every path below is relative to:
+#
+#   skolar-erp/
+#   ├── compose.yaml   this file          ├── data/postgres   the database
+#   ├── .env           settings, secrets  ├── data/redis      sessions, limits
+#   ├── erp            the helper         ├── data/mosquitto  event bus queue
+#   ├── app/           the code           ├── data/uploads    files people upload
+#   └── README.md                         └── data/backups    nightly dumps
+#
+# Run through ./erp (it sets up rootless Docker's socket and checks .env).
+# Only the website is published, on 127.0.0.1; nginx on the host is the door.
+name: skolar-erp
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+# Settings every backend process reads. The database owner's URL is not here:
+# only `migrate` and `tool` get it, never the processes that serve requests.
+x-backend-env: &backend-env
+  ENVIRONMENT: production
+  LOG_LEVEL: INFO
+  DATABASE_URL: postgresql+asyncpg://skolar_app:${POSTGRES_APP_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-skolar}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+  JWT_ALGORITHM: HS256
+  ACCESS_TOKEN_EXPIRE_MINUTES: "15"
+  REFRESH_TOKEN_EXPIRE_DAYS: "7"
+  INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?}
+  # Every service is in this one process; the few calls between them loop back.
+  SELF_API_URL: http://127.0.0.1:8000
+  AUTH_SERVICE_URL: http://127.0.0.1:8000
+  TENANCY_SERVICE_URL: http://127.0.0.1:8000
+  ERP_SERVICE_URL: http://127.0.0.1:8000
+  LMS_SERVICE_URL: http://127.0.0.1:8000
+  AI_SERVICE_URL: http://127.0.0.1:8000
+  TUTOR_SERVICE_URL: http://127.0.0.1:8000
+  COMM_SERVICE_URL: http://127.0.0.1:8000
+  PAYMENT_SERVICE_URL: http://127.0.0.1:8000
+  ANALYTICS_SERVICE_URL: http://127.0.0.1:8000
+  CONTENT_SERVICE_URL: http://127.0.0.1:8000
+  CORS_ORIGINS: https://${ADMIN_SUBDOMAIN:-superadmin}.${PUBLIC_DOMAIN:?}
+  MQTT_BROKER_HOST: mqtt
+  MQTT_BROKER_PORT: "1883"
+  # Every school at its own address (docs/school-subdomains.md), the console on
+  # <ADMIN_SUBDOMAIN>.<PUBLIC_DOMAIN>, and an authenticator code for its admins.
+  PORTAL_DOMAIN: ${PUBLIC_DOMAIN:?}
+  SCHOOL_SUBDOMAINS: "1"
+  ADMIN_SUBDOMAIN: ${ADMIN_SUBDOMAIN:-superadmin}
+  ADMIN_REQUIRE_2FA: "1"
+  CP_ENABLED: "true"
+  CELL_SECRET: ${CELL_SECRET:?}
+  CP_SECRET_KEY: ${CP_SECRET_KEY:?}
+  AI_PROVIDER: auto
+  AI_ASSISTANT_ENGINE: provider
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  STORAGE_PROVIDER: disk
+  STORAGE_DIR: /data/uploads
+  # Mail (Microsoft Graph): new logins' credentials, password reset links.
+  GRAPH_TENANT_ID: ${GRAPH_TENANT_ID:-}
+  GRAPH_CLIENT_ID: ${GRAPH_CLIENT_ID:-}
+  GRAPH_CLIENT_SECRET: ${GRAPH_CLIENT_SECRET:-}
+  GRAPH_SENDER: ${GRAPH_SENDER:-}
+
+x-owner-url: &owner-url
+  OWNER_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-skolar}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-skolar}
+
+# Hardening for the app containers: no root, no capabilities, no privilege
+# gain, a read-only filesystem with scratch space in memory (the two Next
+# servers keep a writable one: they may write re-rendered pages back).
+x-locked: &locked
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=256m,mode=1777"]
+  logging: *logging
+  restart: unless-stopped
+
+# Built once, by `backend`; the other backend processes run the same image.
+x-backend-image: &backend-image
+  image: skolar-erp/backend:${APP_VERSION:-latest}
+  pull_policy: never
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    shm_size: 256m
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-skolar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:-skolar}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      - ./app/deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 300
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes --save 300 10 --maxmemory 192mb --maxmemory-policy volatile-lru"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 100
+
+  # The Debian paths (/etc/mosquitto, /var/lib/mosquitto), not the image's own
+  # /mosquitto: Ubuntu's AppArmor profile for /usr/sbin/mosquitto also confines
+  # the broker in a rootless container, and it allows only these. The queue's
+  # folder is handed to the broker's user before it drops root.
+  mqtt:
+    image: eclipse-mosquitto:2.0
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    command: ["sh", "-c", "chown -R 1883:1883 /var/lib/mosquitto && exec mosquitto -c /etc/mosquitto/mosquitto.conf"]
+    volumes:
+      - ./app/deploy/mosquitto/mosquitto.conf:/etc/mosquitto/mosquitto.conf:ro
+      - ./data/mosquitto:/var/lib/mosquitto
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 50
+
+  # Database migrations, before every start of the backend. Exits when done.
+  migrate:
+    <<: [*backend-image, *locked]
+    restart: "no"
+    healthcheck: { disable: true }
+    command: ["/app/deploy/backend/migrate.sh"]
+    environment:
+      <<: [*backend-env, *owner-url]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  backend:
+    <<: [*backend-image, *locked]
+    pull_policy: build
+    build: { context: ./app, dockerfile: deploy/backend.Dockerfile }
+    environment: *backend-env
+    volumes:
+      - ./data/uploads:/data/uploads
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      mqtt: { condition: service_started }
+    mem_limit: 1536m
+    cpus: 1.5
+    pids_limit: 400
+
+  # Folds events into the student profiles (analytics); no port.
+  consumer:
+    <<: [*backend-image, *locked]
+    working_dir: /app/backend/analytics-service
+    command: ["python", "-m", "app.consumer"]
+    environment:
+      <<: *backend-env
+      SERVICE_NAME: analytics-consumer
+    healthcheck: { disable: true }
+    depends_on:
+      backend: { condition: service_healthy }
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 100
+
+  website:
+    <<: *locked
+    read_only: false
+    image: skolar-erp/website:${APP_VERSION:-latest}
+    build:
+      context: ./app
+      dockerfile: deploy/web.Dockerfile
+      target: website
+      args: &web-args
+        PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?}
+        ADMIN_SUBDOMAIN: ${ADMIN_SUBDOMAIN:-superadmin}
+        SCHOOL_SUBDOMAINS: "1"
+        # A school's address is its ERP only: anything that is not a portal
+        # opens its sign-in. (The platform's own site runs elsewhere.)
+        SCHOOL_SITE_PROXY: "off"
+    environment:
+      GATEWAY_URL: http://backend:8000
+      SCHOOL_SITE_UPSTREAM: http://school-site:3006
+      SCHOOL_SITE_PROXY: "off"
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /srv/frontend/website/.next/cache:size=256m,uid=1000,gid=1000
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-3100}:3000"
+    depends_on:
+      backend: { condition: service_healthy }
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 200
+
+  # The school-website renderer, for the principal portal's website editor
+  # (its canvas and previews, /site-canvas and /site-preview, through the
+  # website). Not public: a school's address shows the ERP only.
+  school-site:
+    <<: *locked
+    read_only: false
+    image: skolar-erp/school-site:${APP_VERSION:-latest}
+    build:
+      context: ./app
+      dockerfile: deploy/web.Dockerfile
+      target: school-site
+      args: *web-args
+    environment:
+      GATEWAY_URL: http://backend:8000
+      SITE_PROXY_HOSTS: school-site
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /srv/frontend/school-site/.next/cache:size=128m,uid=1000,gid=1000
+    depends_on:
+      backend: { condition: service_healthy }
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 100
+
+  # Operator commands (./erp superadmin, ./erp reset-2fa). Not started by `up`.
+  tool:
+    <<: [*backend-image, *locked]
+    restart: "no"
+    profiles: [tool]
+    healthcheck: { disable: true }
+    working_dir: /app
+    entrypoint: ["python", "/app/deploy/backend/admin_tool.py"]
+    environment:
+      <<: [*backend-env, *owner-url]
+      SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
+      SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+    depends_on:
+      postgres: { condition: service_healthy }

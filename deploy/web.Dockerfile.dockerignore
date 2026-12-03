@@ -1,0 +1,16 @@
+**/node_modules
+**/.next
+**/.next-build
+**/.turbo
+**/__pycache__
+**/.env
+**/.env.*
+!**/.env.example
+backend
+libs
+mobile
+docs
+tests
+scripts
+.git
+data

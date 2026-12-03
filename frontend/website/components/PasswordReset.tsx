@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Eye, EyeOff, Loader2, Lock, MailCheck, ShieldCheck, User } from "lucide-react";
-import { field } from "@/components/PortalLogin";
+import { field } from "@/components/login-ui";
 
 /**
  * Forgot password, on the website — the same card as /login.

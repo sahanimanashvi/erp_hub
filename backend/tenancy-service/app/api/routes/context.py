@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends
 from skolar_common.exceptions import AppError, ForbiddenError, NotFoundError
 from skolar_common.module_access import load_grants, office_permissions
 from skolar_common.rbac import Permission, Principal, Role
+from skolar_common.sites import tie_of
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,6 +70,7 @@ async def switch_context(
         email=principal.email, schools=SchoolRepository(db),
         impersonator=principal.impersonator,
         office=_office_loader(body.school_id, principal.user_id, principal.email),
+        tie=tie_of(principal),
     )
     # The super admin entering a school, or anyone switching inside a borrowed
     # session, acts in that school with nobody there having let them in: each
@@ -224,6 +226,7 @@ async def impersonate(
         office=_office_loader(
             principal.school_id, str(target_id), target.get("email") if target else None,
         ),
+        tie=tie_of(principal),
     )
     assert target is not None  # impersonate() refuses a missing login
     if link_student:

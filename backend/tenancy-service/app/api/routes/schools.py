@@ -11,6 +11,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, EmailStr, Field
+from skolar_common import sites
 from skolar_common.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Principal, Role
@@ -343,6 +344,9 @@ class SchoolProvisionOut(BaseModel):
     # Whether the logo sent with the profile is in that document. An older
     # server leaves this out, and the console then says the logo was not saved.
     logo_saved: bool = False
+    # The school's own sign-in page, when every school has its own address
+    # (SCHOOL_SUBDOMAINS); None while they share the platform's /login.
+    login_url: str | None = None
 
 
 # This server's entry in the control plane's server list: the variable the
@@ -452,7 +456,8 @@ async def provision_school(
         # platform admin's own login).
         emailed = await auth.set_password(
             email=str(body.admin.email), user_id=user_id, password=temp_pw,
-            email_credentials=True, school_name=school.name, role=role.value,
+            email_credentials=True, school_name=school.name, school_slug=school.slug,
+            role=role.value,
             platform=True,
         )
     await _log(db, principal, "school.created", str(school.id),
@@ -472,6 +477,7 @@ async def provision_school(
         emailed=emailed,
         profile_seeded=profile_seeded,
         logo_saved=profile_seeded and "logoUrl" in general,
+        login_url=f"{sites.school_origin(school.slug)}/login" if sites.enabled() else None,
     )
 
 
@@ -524,7 +530,8 @@ async def provision_admin(
         emailed = await auth.set_password(
             email=str(body.email), user_id=user_id, password=temp_pw,
             email_credentials=True,
-            school_name=(school.name if school else None), role=role.value,
+            school_name=(school.name if school else None),
+            school_slug=(school.slug if school else None), role=role.value,
             platform=True,
         )
     await _log(db, principal, "school.admin_provisioned", school_id,
@@ -631,7 +638,8 @@ async def provision_member(
     if password_set:
         emailed = await auth.set_password(
             email=str(body.email), user_id=user_id, password=temp_pw,
-            email_credentials=True, school_name=(school.name if school else None), role=role,
+            email_credentials=True, school_name=(school.name if school else None),
+            school_slug=(school.slug if school else None), role=role,
             school_id=school_id,
         )
     await _log(db, principal, "school.member_provisioned", school_id,
@@ -700,6 +708,7 @@ async def set_member_password(
     emailed = await auth.set_password(
         email=str(body.email), user_id=user_id, password=new_pw,
         email_credentials=True, school_name=(school.name if school else None),
+        school_slug=(school.slug if school else None),
         role=membership.role, school_id=school_id,
     )
     await _log(db, principal, "school.member_password_set", school_id,

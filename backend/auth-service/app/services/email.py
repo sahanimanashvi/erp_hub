@@ -59,7 +59,7 @@ async def send_email(settings: AuthSettings, *, to: str, subject: str, body_text
 
 async def send_temp_password_email(
     settings: AuthSettings, *, to: str, password: str,
-    school_name: str | None = None, role: str | None = None,
+    school_name: str | None = None, role: str | None = None, school_slug: str | None = None,
 ) -> bool:
     school = school_name or "your school"
     # Role-aware wording: super-admin onboarding (role=None) keeps the principal
@@ -69,7 +69,7 @@ async def send_temp_password_email(
     body = (
         "Welcome to Skolar!\n\n"
         f"{account} has been set up for you at {school}.\n\n"
-        f"    Sign in at:         {settings.login_page_url()}\n"
+        f"    Sign in at:         {settings.login_page_url(school_slug)}\n"
         f"    Login email:        {to}\n"
         f"    Temporary password: {password}\n\n"
         "After signing in, change your password from Settings → Security.\n\n"

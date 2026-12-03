@@ -21,6 +21,7 @@ const ROLE_SUBDOMAINS = new Set([
   "parent",
   "admin",
   "super-admin",
+  "superadmin",
   "www",
   "demo",
   "api",
@@ -29,6 +30,18 @@ const ROLE_SUBDOMAINS = new Set([
 
 export function schoolSlugFromHost(): string | null {
   if (typeof window === "undefined") return null;
+
+  // Every school at its own address (NEXT_PUBLIC_SCHOOL_SUBDOMAINS=1, see
+  // frontend/website/lib/sites.ts): the address alone decides, under the
+  // configured domain — never a query string, which the backend would not see.
+  if (process.env.NEXT_PUBLIC_SCHOOL_SUBDOMAINS === "1") {
+    const base = (process.env.NEXT_PUBLIC_PORTAL_DOMAIN || "skolarbot.com").toLowerCase();
+    const here = window.location.host.toLowerCase();
+    if (!here.endsWith(`.${base}`)) return null;
+    const label = here.slice(0, -base.length - 1);
+    if (!label || label.includes(".") || ROLE_SUBDOMAINS.has(label)) return null;
+    return normalize(label);
+  }
 
   const url = new URL(window.location.href);
 

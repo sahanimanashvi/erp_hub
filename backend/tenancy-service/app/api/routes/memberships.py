@@ -31,6 +31,10 @@ async def my_memberships(
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[MyMembershipOut]:
     memberships = await MembershipRepository(db).list_for_user(principal.user_id)
+    # A session made on one school's own address sees that school only: its
+    # pages never learn which other schools the person belongs to.
+    if principal.bound_school:
+        memberships = [m for m in memberships if str(m.school_id) == principal.bound_school]
     schools = SchoolRepository(db)
     out: list[MyMembershipOut] = []
     for m in memberships:
@@ -292,7 +296,8 @@ async def invite_rbac_member(
         # configured — locally nothing leaves the machine.
         await auth.set_password(
             email=str(body.email), user_id=user_id, password=temp_pw, email_credentials=True,
-            school_name=(school.name if school else None), role=body.role,
+            school_name=(school.name if school else None),
+            school_slug=(school.slug if school else None), role=body.role,
             school_id=school_id,
         )
     await ActivityLogRepository(db).record(
@@ -388,7 +393,8 @@ async def reset_invite(
     # ownership: anyone's account can be invited into a school.
     await auth.set_password(
         email=email, user_id=str(m.user_id), password=temp_pw, email_credentials=True,
-        school_name=(school.name if school else None), role=m.role,
+        school_name=(school.name if school else None),
+        school_slug=(school.slug if school else None), role=m.role,
         school_id=None if principal.is_superadmin else str(m.school_id),
         platform=principal.is_superadmin,
     )

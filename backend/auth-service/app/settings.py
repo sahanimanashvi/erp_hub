@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import NoDecode
+from skolar_common import sites
 from skolar_common.config import BaseServiceSettings
 
 
@@ -52,6 +53,9 @@ class AuthSettings(BaseServiceSettings):
     # Where a forgot-password mail's link opens (the website's /reset-password).
     # Blank: https://<PORTAL_DOMAIN>/reset-password, the central website.
     password_reset_url: str = ""
+    # Platform administrators need a code from an authenticator app as well as
+    # their password (app/services/two_factor.py). On for production.
+    admin_require_2fa: bool = False
     portal_domain: str = "skolarbot.com"
 
     @field_validator("microsoft_allowed_tenants", mode="before")
@@ -89,8 +93,11 @@ class AuthSettings(BaseServiceSettings):
     def reset_page_url(self) -> str:
         return (self.password_reset_url or f"{self.site_url()}/reset-password").rstrip("/")
 
-    def login_page_url(self) -> str:
-        """Where a school account signs in (the website's /login)."""
+    def login_page_url(self, school_slug: str | None = None) -> str:
+        """Where a school account signs in: its school's own address when every
+        school has one (SCHOOL_SUBDOMAINS), else the website's /login."""
+        if school_slug and sites.enabled():
+            return f"{sites.school_origin(school_slug)}/login"
         return f"{self.site_url()}/login"
 
 

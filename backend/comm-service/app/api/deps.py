@@ -47,19 +47,6 @@ async def get_tenant_db(
         yield session
 
 
-async def get_db() -> AsyncIterator[AsyncSession]:
-    """A plain session with no tenant context.
-
-    For the platform-level tables (marketing_leads, site_events) that carry no
-    school_id and no RLS policy — the public demo form and the site tracker
-    write them with no principal at all, and the super-admin reads them with a
-    no-school token. tenant_session() would refuse both callers.
-    """
-    assert _session_factory is not None, "deps.configure() was not called"
-    async with _session_factory() as session:
-        yield session
-
-
 def active_school_id(principal: Principal) -> str:
     if principal.school_id is None:
         raise ForbiddenError("No active school context")

@@ -9,14 +9,19 @@ Refresh-token rotation with reuse detection (OWASP-recommended):
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from skolar_common.exceptions import UnauthorizedError
 from skolar_common.security import TokenError, create_token, decode_token
+from skolar_common.sites import OTHER, Site
 
 from app.models import User
 from app.repositories import RefreshTokenRepository, UserRepository
 from app.settings import AuthSettings
+
+#: (user, site) -> the claims tying a session to that site, or None (site_binding).
+Binder = Callable[[User, Site], Awaitable[dict | None]]
 
 
 class TokenService:
@@ -50,21 +55,32 @@ class TokenService:
             token_type="access", extra_claims=claims,
         )
 
-    async def create_refresh_token(self, user: User) -> str:
+    async def create_refresh_token(self, user: User, *, extra: dict | None = None) -> str:
+        """``extra`` carries a session's tie to one school's address (bnd/site),
+        so every token the refresh token is later traded for keeps it."""
         expires = datetime.now(UTC) + timedelta(days=self.s.refresh_token_expire_days)
         token = create_token(
             subject=str(user.id), secret=self.s.jwt_secret_key,
             algorithm=self.s.jwt_algorithm,
             expires_delta=timedelta(days=self.s.refresh_token_expire_days),
-            token_type="refresh",
+            token_type="refresh", extra_claims=extra or None,
         )
         jti = decode_token(token, secret=self.s.jwt_secret_key,
                            algorithms=[self.s.jwt_algorithm])["jti"]
         await self.refresh_repo.add(jti=jti, user_id=user.id, expires_at=expires)
         return token
 
-    async def rotate(self, refresh_token: str) -> tuple[str, str]:
-        """Validate a refresh token, revoke it, and issue a fresh access+refresh pair."""
+    async def rotate(
+        self, refresh_token: str, *, site: Site = OTHER, binder: Binder | None = None,
+    ) -> tuple[str, str]:
+        """Validate a refresh token, revoke it, and issue a fresh access+refresh pair.
+
+        A session tied to one school's address stays tied, and is refused on any
+        other school's address and on the administrators'. An untied one renewed
+        on a school's address becomes tied to that school, through ``binder`` —
+        the same check a sign-in there makes. That is how the central sign-in
+        hands a session to a school's address (website /api/hub-bind).
+        """
         try:
             claims = decode_token(refresh_token, secret=self.s.jwt_secret_key,
                                   algorithms=[self.s.jwt_algorithm])
@@ -88,8 +104,19 @@ class TokenService:
         if user is None or not user.is_active:
             raise UnauthorizedError("User inactive")
 
-        new_access = self.create_access_token(user)
-        new_refresh = await self.create_refresh_token(user)
+        tie = {k: claims[k] for k in ("bnd", "site") if claims.get(k)}
+        if tie:
+            if site.kind == "admin" or (site.kind == "school" and site.slug != tie.get("site")):
+                raise UnauthorizedError(
+                    "This session was signed in at another address. Please sign in again here."
+                )
+        elif binder is not None:
+            # Raises when this account may not be signed in here; the presented
+            # token is then left as it was, unrevoked.
+            tie = await binder(user, site) or {}
+
+        new_access = self.create_access_token(user, extra=tie or None)
+        new_refresh = await self.create_refresh_token(user, extra=tie or None)
         new_jti = decode_token(new_refresh, secret=self.s.jwt_secret_key,
                                algorithms=[self.s.jwt_algorithm])["jti"]
         await self.refresh_repo.revoke(stored, replaced_by=new_jti)

@@ -160,6 +160,7 @@ from skolar_common.holiday_reminders import reminder_loop  # noqa: E402
 from skolar_common.modules import label_of as module_label, module_for_path  # noqa: E402
 from skolar_common.redis import create_redis  # noqa: E402
 from skolar_common.security import decode_token  # noqa: E402
+from skolar_common import sites  # noqa: E402
 
 
 def _load_settings():
@@ -547,6 +548,46 @@ async def module_guard(request, call_next):
             "details": {"module": module},
         }},
     )
+
+
+# ─── school addresses ────────────────────────────────────────────────────────
+# With SCHOOL_SUBDOMAINS on, a session made on a school's own address is tied to
+# that school (skolar_common.sites). Here every call is held to it: on a school's
+# address only that school's sessions are accepted, on the administrators' only
+# a platform administrator's. A 401, so a portal holding the wrong session simply
+# signs in again where it is. Sign-in and token routes check the address
+# themselves, and the platform's own address and direct calls are not restricted.
+_SITE_OPEN = (
+    "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/oauth/",
+    "/api/auth/otp/", "/api/auth/forgot-password", "/api/auth/reset-password",
+    "/api/auth/2fa/",
+)
+
+
+def _site_refusal(site: sites.Site, claims: dict) -> str | None:
+    """Why a verified token may not be used on this address, or None."""
+    superadmin = claims.get("role") == "superadmin" or bool(claims.get("is_superadmin"))
+    if site.kind == "admin" and not superadmin:
+        return "This address is for the platform's administrators."
+    if site.kind == "school" and (superadmin or claims.get("site") != site.slug):
+        return "This session was signed in at another address. Please sign in again here."
+    return None
+
+
+@app.middleware("http")
+async def site_guard(request, call_next):
+    path = request.url.path
+    if (not sites.enabled() or request.method == "OPTIONS" or not path.startswith("/api/")
+            or path.startswith(_SITE_OPEN)):
+        return await call_next(request)
+    site = sites.request_site(request)
+    if site.kind not in ("school", "admin"):
+        return await call_next(request)
+    claims = _verified_claims(request)
+    why = _site_refusal(site, claims) if claims is not None else None
+    if why is None:
+        return await call_next(request)
+    return JSONResponse(status_code=401, content={"error": {"code": "wrong_site", "message": why}})
 
 
 def _health_payload() -> dict:

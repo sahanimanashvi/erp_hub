@@ -65,6 +65,8 @@ def principal_from_claims(claims: dict[str, Any]) -> Principal:
         permissions=perms,
         email=claims.get("email"),
         impersonator=str(claims["imp"]) if claims.get("imp") else None,
+        bound_school=str(claims["bnd"]) if claims.get("bnd") else None,
+        site=str(claims["site"]) if claims.get("site") else None,
     )
 
 

@@ -38,12 +38,15 @@ const SCHOOL_SITE = process.env.SCHOOL_SITE_URL || up("SCHOOL_SITE", 3006);
 // bookmarks and installed home-screen icons keep working. Reaches this site
 // only once each name's proxy host forwards here (infra/nginx/README.md).
 const DOMAIN = process.env.NEXT_PUBLIC_PORTAL_DOMAIN || "skolarbot.com";
+// With every school at its own address (NEXT_PUBLIC_SCHOOL_SUBDOMAINS=1),
+// admin.<domain> is the super admin console's home, not an old name to leave.
+const SCHOOL_SUBDOMAINS = process.env.NEXT_PUBLIC_SCHOOL_SUBDOMAINS === "1";
 const OLD_HOSTS = [
   ["student", "/student"],
   ["staff", "/staff"],
   ["parent", "/parent"],
   ["app", "/app"],
-  ["admin", "/super-admin"],
+  ...(SCHOOL_SUBDOMAINS ? [] : [["admin", "/super-admin"]]),
   // Not student-ai.: it is the Skolar AI backend's public host, which the
   // Android app's tutor and smart board call; it keeps its own proxy host.
 ];
@@ -161,7 +164,7 @@ function portalHeaders() {
     ["script-src 'self' 'unsafe-inline'", ...(DEV ? ["'unsafe-eval'"] : []), ...(SCRIPT_EXTRA[path] ?? [])].join(" "),
     "script-src-attr 'none'",
   ].join("; ");
-  return PORTALS.map(([path, permissions]) => ({
+  const portals = PORTALS.map(([path, permissions]) => ({
     source: `${path}/:path*`,
     headers: [
       { key: "Content-Security-Policy", value: csp(path, FRAMED_BY_SELF.has(path) ? "'self'" : "'none'") },
@@ -172,6 +175,21 @@ function portalHeaders() {
       { key: "Permissions-Policy", value: permissions },
     ],
   }));
+  // The sign-in pages (middleware.ts serves them under these names): a password
+  // form is what a clickjacking page frames, and they use no camera, location or
+  // script from anywhere else. Matched on the address the browser asked for.
+  const signIn = ["/login", "/forgot-password", "/reset-password"].map((path) => ({
+    source: path,
+    headers: [
+      { key: "Content-Security-Policy", value: csp(path, "'none'") },
+      { key: "X-Frame-Options", value: "DENY" },
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+      { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+      { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+    ],
+  }));
+  return [...portals, ...signIn];
 }
 
 function singleOriginRedirects() {
@@ -205,24 +223,8 @@ const nextConfig = {
   // /api through this server instead: the browser stays same-origin (no mixed
   // content, no CORS preflight) and the hop to the gateway happens server-side.
   // Array form == afterFiles, so a portal's own app/api/* route still wins.
-  // www → apex, permanently. Both names reach this app through one proxy
-  // host, so without this the site is two hosts to a search engine; the
-  // canonical tags say which is real, a 301 makes it so. Done here rather
-  // than in Nginx Proxy Manager, whose generated config a UI edit overwrites.
   async redirects() {
-    return [
-      {
-        source: "/:path*",
-        has: [{ type: "host", value: "www.skolarbot.com" }],
-        destination: "https://skolarbot.com/:path*",
-        permanent: true,
-      },
-      // The redesign preview became the homepage on 2026-09-17. Links to the
-      // preview (and /v2#pricing etc — browsers carry the fragment across a
-      // redirect) keep working and pass their weight to "/".
-      { source: "/v2", destination: "/", permanent: true },
-      ...(SINGLE_ORIGIN ? singleOriginRedirects() : []),
-    ];
+    return SINGLE_ORIGIN ? singleOriginRedirects() : [];
   },
   async headers() {
     return portalHeaders();
@@ -265,7 +267,7 @@ const nextConfig = {
   transpilePackages: ["@skolar/ui", "@skolar/api"],
   experimental: {
     optimizePackageImports: ["lucide-react", "framer-motion"],
-    // The site and each portal are separate root layouts (app/(site), app/(student),
+    // The sign-in and each portal are separate root layouts (app/(school), app/(student),
     // ...), so an unknown address gets app/global-not-found.tsx.
     globalNotFound: true,
     // Every portal's API call and page passes through this proxy on one origin,

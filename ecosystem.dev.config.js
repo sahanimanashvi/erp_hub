@@ -58,8 +58,15 @@ const AI_URLS = SINGLE_ORIGIN
     };
 // Read by every portal; unset off, so the portals keep their built-in default
 // (ailab.skolarbot.com, the lab's own deployment).
+// Every school at its own address (docs/school-subdomains.md): SCHOOL_SUBDOMAINS=1
+// in the environment pm2 and deploy.sh run in, and in backend/.env for the
+// backend. Needs SINGLE_ORIGIN: a school's portals are paths on its address.
+const SCHOOL_SUBDOMAINS = SINGLE_ORIGIN && process.env.SCHOOL_SUBDOMAINS === "1";
 const ONE_ORIGIN_ENV = SINGLE_ORIGIN
-  ? { NEXT_PUBLIC_SINGLE_ORIGIN: "1", NEXT_PUBLIC_PORTAL_DOMAIN: DOMAIN, NEXT_PUBLIC_AI_LAB_URL: "/ai-lab", NEXT_PUBLIC_KIDS_URL: "/kids" }
+  ? {
+      NEXT_PUBLIC_SINGLE_ORIGIN: "1", NEXT_PUBLIC_PORTAL_DOMAIN: DOMAIN, NEXT_PUBLIC_AI_LAB_URL: "/ai-lab", NEXT_PUBLIC_KIDS_URL: "/kids",
+      ...(SCHOOL_SUBDOMAINS ? { NEXT_PUBLIC_SCHOOL_SUBDOMAINS: "1" } : {}),
+    }
   : {};
 
 // The whole backend now runs as ONE process on a single port. backend/server.py

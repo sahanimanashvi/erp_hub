@@ -32,12 +32,18 @@ export async function POST(request: Request) {
   // The backend limits per client IP; without this every visitor would share
   // this server's address and one person could use up everyone's allowance.
   const forwarded = request.headers.get("x-forwarded-for");
+  const host = request.headers.get("host") ?? "";
   let limited = false;
   for (const server of await serversFor(email)) {
     try {
       const res = await fetch(`${server.apiBase}/api/auth/forgot-password`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(forwarded ? { "X-Forwarded-For": forwarded } : {}) },
+        headers: {
+          "Content-Type": "application/json",
+          ...(forwarded ? { "X-Forwarded-For": forwarded } : {}),
+          // On a school's own address the emailed link opens there (lib/sites.ts).
+          ...(host ? { "X-Forwarded-Host": host } : {}),
+        },
         body: JSON.stringify({ email }),
         cache: "no-store",
       });

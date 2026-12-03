@@ -2414,6 +2414,8 @@ export const api = {
       school: School; admin_email: string; admin_existed: boolean;
       password_set: boolean; temp_password: string | null; emailed: boolean; profile_seeded?: boolean;
       logo_saved?: boolean;
+      /** The school's own sign-in page, when every school has its own address. */
+      login_url?: string | null;
     }>("/api/tenancy/schools/provision", { method: "POST", body: JSON.stringify(body) }),
   provisionSchoolAdmin: (
     schoolId: string,

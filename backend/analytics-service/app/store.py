@@ -116,9 +116,18 @@ def init_db() -> None:
     _init()
     Base.metadata.create_all(_engine)
     # Additively add columns introduced after the table was first created, so a
-    # running store picks them up without a drop (idempotent).
+    # running store picks them up without a drop (idempotent). Only when one is
+    # missing: ALTER TABLE needs the table's owner even with IF NOT EXISTS, and
+    # a deployment connects as the app role (skolar_app), which is not; there
+    # the migrations (0002_student_profiles_rls) made the column already.
     with _engine.begin() as c:  # type: ignore[union-attr]
-        c.execute(text("ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS scores JSONB DEFAULT '{}'::jsonb"))
+        has_scores = c.execute(text(
+            "SELECT 1 FROM information_schema.columns"
+            " WHERE table_name = 'student_profiles' AND column_name = 'scores'"
+            " AND table_schema = current_schema()"
+        )).first()
+        if has_scores is None:
+            c.execute(text("ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS scores JSONB DEFAULT '{}'::jsonb"))
 
 
 @contextmanager

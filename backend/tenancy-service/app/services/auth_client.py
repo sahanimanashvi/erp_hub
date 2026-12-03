@@ -98,7 +98,7 @@ class AuthClient:
         email_credentials: bool = False, school_name: str | None = None,
         role: str | None = None,
         school_id: str | None = None, platform: bool = False,
-        user_id: str | None = None,
+        user_id: str | None = None, school_slug: str | None = None,
     ) -> bool:
         """Reset an existing login's password, optionally emailing the new password.
 
@@ -115,7 +115,8 @@ class AuthClient:
                 json={
                     "email": email, "user_id": user_id, "password": password,
                     "email_credentials": email_credentials, "school_name": school_name,
-                    "role": role,
+                    # The email links to this school's own sign-in page.
+                    "school_slug": school_slug, "role": role,
                     "school_id": str(school_id) if school_id else None,
                     "platform": platform,
                 },

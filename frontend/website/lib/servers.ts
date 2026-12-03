@@ -108,6 +108,9 @@ export async function loginAnywhere(
   email: string,
   password: string,
   ip = "",
+  // The address the visitor signed in on. With every school at its own address
+  // (lib/sites.ts) the backend ties the session to it, so it must be told.
+  host = "",
 ): Promise<{ server: Server; res: Response } | { server: null; res: Response | null }> {
   let last: Response | null = null;
   for (const server of servers) {
@@ -118,6 +121,7 @@ export async function loginAnywhere(
           "Content-Type": "application/json",
           // Whose attempt this is, so the limit is theirs (see clientIp).
           ...(ip ? { "X-Forwarded-For": ip } : {}),
+          ...(host ? { "X-Forwarded-Host": host } : {}),
         },
         body: JSON.stringify({ email, password }),
         cache: "no-store",

@@ -6,6 +6,8 @@ layer maps them to HTTP responses (and sets cookies).
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from skolar_common.exceptions import (
     ConflictError,
     ForbiddenError,
@@ -16,9 +18,13 @@ from skolar_common.security import hash_password, verify_password
 
 from app.models import User
 from app.repositories import UserRepository
+from app.services import two_factor
 from app.services.oauth_service import PROVIDER_LABELS, OAuthService
 from app.services.otp_service import OtpService
 from app.services.token_service import TokenService
+
+#: user -> the claims tying a new session to the address it is made on (site_binding).
+Binder = Callable[[User], Awaitable[dict | None]]
 
 
 class AuthService:
@@ -29,11 +35,13 @@ class AuthService:
         tokens: TokenService,
         otp: OtpService,
         oauth: OAuthService,
+        require_admin_2fa: bool = False,
     ) -> None:
         self.users = users
         self.tokens = tokens
         self.otp = otp
         self.oauth = oauth
+        self.require_admin_2fa = require_admin_2fa
 
     async def register(self, *, email: str, password: str, full_name: str | None) -> User:
         if await self.users.get_by_email(email):
@@ -55,12 +63,27 @@ class AuthService:
             raise UnauthorizedError("Account is disabled")
         return user
 
-    async def issue_pair(self, user: User) -> tuple[str, str]:
-        access = self.tokens.create_access_token(user)
-        refresh = await self.tokens.create_refresh_token(user)
+    async def issue_pair(
+        self, user: User, *, binding: dict | None = None, second_factor: bool = False,
+    ) -> tuple[str, str]:
+        """``binding`` ties the session to one school's address (app/site_binding.py).
+
+        Every sign-in path ends here, so this is where an account that needs an
+        authenticator code is held to it: only the code step
+        (``/api/auth/login/2fa``) passes ``second_factor``. One-time codes and
+        Google/Microsoft sign-in would otherwise skip it.
+        """
+        if not second_factor and two_factor.needed(user, require_admin=self.require_admin_2fa):
+            raise UnauthorizedError(
+                "This account signs in with its password and a code from its authenticator app."
+            )
+        access = self.tokens.create_access_token(user, extra=binding)
+        refresh = await self.tokens.create_refresh_token(user, extra=binding)
         return access, refresh
 
-    async def oauth_login(self, *, provider: str, id_token: str) -> tuple[User, str, str]:
+    async def oauth_login(
+        self, *, provider: str, id_token: str, binder: Binder | None = None,
+    ) -> tuple[User, str, str]:
         """Sign in with a verified provider identity.
 
         An email match alone is NOT proof of owning an existing account. Before
@@ -91,7 +114,8 @@ class AuthService:
             )
         if not user.is_active:
             raise UnauthorizedError("Account is disabled")
-        access, refresh = await self.issue_pair(user)
+        binding = await binder(user) if binder else None
+        access, refresh = await self.issue_pair(user, binding=binding)
         return user, access, refresh
 
     async def otp_request(self, *, identifier: str) -> None:
@@ -109,7 +133,9 @@ class AuthService:
         except (UnauthorizedError, TooManyRequestsError):
             return
 
-    async def otp_login(self, *, identifier: str, code: str) -> tuple[User, str, str]:
+    async def otp_login(
+        self, *, identifier: str, code: str, binder: Binder | None = None,
+    ) -> tuple[User, str, str]:
         if not await self.otp.verify(identifier, code):
             raise UnauthorizedError("Invalid or expired code")
         user = await self.users.get_by_email(identifier)
@@ -118,7 +144,8 @@ class AuthService:
         # and it never signs in a super admin.
         if user is None or not user.is_active or user.is_superadmin:
             raise UnauthorizedError("Invalid or expired code")
-        access, refresh = await self.issue_pair(user)
+        binding = await binder(user) if binder else None
+        access, refresh = await self.issue_pair(user, binding=binding)
         return user, access, refresh
 
     async def change_password(self, *, user: User, current: str, new: str) -> None:

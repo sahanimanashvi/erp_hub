@@ -204,6 +204,11 @@ class Principal:
     # exchanged for another (tenancy context/switch refuses it), so it cannot
     # outlive its 30 minutes or shed the mark.
     impersonator: str | None = None
+    # A session made on a school's own address (green-valley.skolarbot.com) is
+    # tied to that school: ``bnd`` holds its id and ``site`` its address label.
+    # Such a session can only ever enter that school (see skolar_common.sites).
+    bound_school: str | None = None
+    site: str | None = None
 
     @property
     def is_superadmin(self) -> bool:

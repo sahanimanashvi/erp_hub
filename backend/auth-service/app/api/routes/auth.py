@@ -5,16 +5,18 @@ Mounted at /api/auth so the gateway can forward /api/auth/* transparently.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import text
+from skolar_common import sites
 from skolar_common.database import enter_platform_scope
 from skolar_common.exceptions import NotFoundError, UnauthorizedError
 from skolar_common.ratelimit import FailureLimiter, RateLimiter
 from skolar_common.rbac import Principal
 from skolar_common.security import hash_password
+from sqlalchemy import text
 
 from app.api.cookies import REFRESH_COOKIE, clear_auth_cookies, set_auth_cookies
 from app.api.deps import (
@@ -33,8 +35,13 @@ from app.schemas import (
     RefreshRequest,
     RegisterRequest,
     TokenPair,
+    TwoFactorChallenge,
+    TwoFactorLogin,
+    TwoFactorSetupOut,
+    TwoFactorSetupRequest,
     UserOut,
 )
+from app.services import two_factor
 from app.services.audit import record_auth_event, record_auth_event_isolated
 from app.services.auth_service import AuthService
 from app.services.email import send_password_reset_link_email
@@ -44,6 +51,7 @@ from app.services.password_reset import (
     password_fingerprint,
 )
 from app.settings import AuthSettings, get_settings
+from app.site_binding import binding_for, db_lookup
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -127,7 +135,8 @@ async def register(
     return _pair(access, refresh, settings)
 
 
-@router.post("/login", response_model=TokenPair, dependencies=[Depends(_login_limit)])
+@router.post("/login", response_model=TokenPair | TwoFactorChallenge,
+             dependencies=[Depends(_login_limit)])
 async def login(
     body: LoginRequest,
     request: Request,
@@ -135,7 +144,7 @@ async def login(
     svc: AuthService = Depends(get_auth_service),
     session=Depends(get_session),
     settings: AuthSettings = Depends(get_settings),
-) -> TokenPair:
+) -> TokenPair | TwoFactorChallenge:
     # Both outcomes are recorded. Without this the platform audit trail covered
     # administrative actions only, so an investigation could see a tenant being
     # archived but never who signed in to do it, and a password-guessing run
@@ -155,10 +164,99 @@ async def login(
         )
         raise
     await _login_failures.clear(request, account=body.email)
-    access, refresh = await svc.issue_pair(user)
+    # The right password, on an address this account may not use (another
+    # school's, or the administrators'): refused with where to go instead.
+    binding = await binding_for(user, sites.request_site(request), db_lookup(session))
+    if two_factor.needed(user, require_admin=settings.admin_require_2fa):
+        return await _second_factor_challenge(user, binding, request, session, settings)
+    access, refresh = await svc.issue_pair(user, binding=binding)
     await record_auth_event(
         session, action="auth.login", email=user.email, user_id=str(user.id),
-        request=request, detail={"superadmin": bool(user.is_superadmin)},
+        request=request, detail={"superadmin": bool(user.is_superadmin),
+                                 **({"site": binding["site"]} if binding else {})},
+    )
+    set_auth_cookies(response, access=access, refresh=refresh, settings=settings,
+                     request=request)
+    return _pair(access, refresh, settings)
+
+
+async def _second_factor_challenge(user, binding, request, session,
+                                   settings: AuthSettings) -> TwoFactorChallenge:
+    """A right password for an account that also needs its authenticator code."""
+    setup = not two_factor.is_on(user)
+    await record_auth_event(
+        session, action="auth.login_password_ok", email=user.email, user_id=str(user.id),
+        request=request, detail={"second_factor": "setup" if setup else "pending"},
+    )
+    return TwoFactorChallenge(
+        challenge=two_factor.challenge(user, settings, binding), setup=setup,
+        expires_in=int(two_factor.CHALLENGE_TTL.total_seconds()),
+    )
+
+
+@router.post("/2fa/setup", response_model=TwoFactorSetupOut, dependencies=[Depends(_login_limit)])
+async def second_factor_setup(
+    body: TwoFactorSetupRequest,
+    svc: AuthService = Depends(get_auth_service),
+    settings: AuthSettings = Depends(get_settings),
+) -> TwoFactorSetupOut:
+    """A new authenticator secret for an account signing in without one.
+
+    Only for a setup challenge, and never over an authenticator already in
+    force: a password alone must not be able to replace it.
+    """
+    claims = two_factor.read_challenge(body.challenge, settings)
+    user = await svc.users.get_by_id(claims["sub"])
+    if not claims.get("setup") or user is None or not user.is_active or two_factor.is_on(user):
+        raise UnauthorizedError(two_factor.EXPIRED)
+    secret = two_factor.new_secret()
+    user.totp_secret = two_factor.seal(secret, settings.jwt_secret_key)
+    user.totp_last_step = None
+    return TwoFactorSetupOut(
+        secret=secret, otpauth_uri=two_factor.otpauth_uri(secret, user.email),
+        account=user.email, issuer=two_factor.ISSUER,
+    )
+
+
+@router.post("/login/2fa", response_model=TokenPair, dependencies=[Depends(_login_limit)])
+async def login_second_factor(
+    body: TwoFactorLogin,
+    request: Request,
+    response: Response,
+    svc: AuthService = Depends(get_auth_service),
+    session=Depends(get_session),
+    settings: AuthSettings = Depends(get_settings),
+) -> TokenPair:
+    """The authenticator code that finishes a sign-in the password started."""
+    claims = two_factor.read_challenge(body.challenge, settings)
+    account = f"2fa:{claims['sub']}"
+    await _login_failures.check(request, account=account)
+    user = await svc.users.get_by_id(claims["sub"])
+    usable = user is not None and user.is_active and (two_factor.is_on(user) or claims.get("setup"))
+    secret = two_factor.unseal(user.totp_secret, settings.jwt_secret_key) if usable else None
+    step = (two_factor.matching_step(secret, body.code, after=user.totp_last_step)
+            if secret else None)
+    if step is None:
+        await _login_failures.fail(request, account=account)
+        await record_auth_event_isolated(
+            get_session_factory(), action="auth.2fa_failed",
+            email=user.email if user else None, request=request,
+        )
+        raise UnauthorizedError(
+            "That code did not match. Check the time on your phone and use the newest code."
+        )
+    await _login_failures.clear(request, account=account)
+    switched_on = not two_factor.is_on(user)
+    user.totp_last_step = step
+    if switched_on:
+        user.totp_enabled_at = datetime.now(UTC)
+    binding = two_factor.binding_of(claims)
+    access, refresh = await svc.issue_pair(user, binding=binding, second_factor=True)
+    await record_auth_event(
+        session, action="auth.login", email=user.email, user_id=str(user.id), request=request,
+        detail={"superadmin": bool(user.is_superadmin), "second_factor": "totp",
+                **({"2fa_switched_on": True} if switched_on else {}),
+                **({"site": binding["site"]} if binding else {})},
     )
     set_auth_cookies(response, access=access, refresh=refresh, settings=settings,
                      request=request)
@@ -186,7 +284,8 @@ _RESOLVE_SQL = text("""
 """)
 
 
-@router.post("/login-by-id", response_model=TokenPair, dependencies=[Depends(_login_limit)])
+@router.post("/login-by-id", response_model=TokenPair | TwoFactorChallenge,
+             dependencies=[Depends(_login_limit)])
 async def login_by_id(
     body: LoginByIdRequest,
     request: Request,
@@ -194,7 +293,7 @@ async def login_by_id(
     svc: AuthService = Depends(get_auth_service),
     session=Depends(get_session),
     settings: AuthSettings = Depends(get_settings),
-) -> TokenPair:
+) -> TokenPair | TwoFactorChallenge:
     """Sign in with a school code and an admission / employee number.
 
     Every failure returns the same message on purpose. Saying "no such school"
@@ -204,14 +303,22 @@ async def login_by_id(
     generic = UnauthorizedError("Those details did not match an account")
     account = f"id:{body.school_code.strip()}/{body.user_id.strip()}"
     await _login_failures.check(request, account=account)
+    site = sites.request_site(request)
     try:
+        # On a school's own address, only that school's IDs sign in.
+        if site.kind == "school" and body.school_code.strip().lower() != site.slug:
+            hash_password("dummy")  # same cost as a real check
+            raise generic
         user = await _resolve_by_id(body, session, svc, generic)
     except UnauthorizedError:
         await _login_failures.fail(request, account=account)
         raise
     await _login_failures.clear(request, account=account)
 
-    access, refresh = await svc.issue_pair(user)
+    binding = await binding_for(user, site, db_lookup(session))
+    if two_factor.needed(user, require_admin=settings.admin_require_2fa):
+        return await _second_factor_challenge(user, binding, request, session, settings)
+    access, refresh = await svc.issue_pair(user, binding=binding)
     await record_auth_event(
         session, action="auth.login", email=user.email, user_id=str(user.id),
         request=request, detail={"method": "school_id"},
@@ -256,12 +363,20 @@ async def refresh(
     request: Request,
     response: Response,
     svc: AuthService = Depends(get_auth_service),
+    session=Depends(get_session),
     settings: AuthSettings = Depends(get_settings),
 ) -> TokenPair:
     token = body.refresh_token or request.cookies.get(REFRESH_COOKIE)
     if not token:
         raise UnauthorizedError("Missing refresh token")
-    access, new_refresh = await svc.tokens.rotate(token)
+    lookup = db_lookup(session)
+
+    async def binder(user, site):
+        return await binding_for(user, site, lookup)
+
+    access, new_refresh = await svc.tokens.rotate(
+        token, site=sites.request_site(request), binder=binder,
+    )
     set_auth_cookies(response, access=access, refresh=new_refresh, settings=settings,
                      request=request)
     return _pair(access, new_refresh, settings)
@@ -357,7 +472,11 @@ async def forgot_password(
         return generic
     token = await resets.issue(user_id=user.id, hashed_password=user.hashed_password)
     # In the fragment, so the token never reaches a server log on the way in.
-    link = f"{settings.reset_page_url()}#{urlencode({'token': token, 'email': user.email})}"
+    # On a school's own address, the reset page is that address's too.
+    site = sites.request_site(request)
+    page = (f"{sites.school_origin(site.slug)}/reset-password" if site.kind == "school"
+            else settings.reset_page_url())
+    link = f"{page}#{urlencode({'token': token, 'email': user.email})}"
     sent = await send_password_reset_link_email(
         settings, to=user.email, link=link, minutes=RESET_TTL_SECONDS // 60,
     )

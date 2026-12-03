@@ -10,7 +10,7 @@ from skolar_common.health import build_health_router
 from skolar_common.redis import create_redis
 
 from app.api import deps
-from app.api.routes import auth, demo, internal, oauth, otp
+from app.api.routes import auth, internal, oauth, otp
 from app.settings import get_settings
 
 settings = get_settings()
@@ -37,7 +37,6 @@ app.include_router(
 app.include_router(auth.router)
 app.include_router(otp.router)
 app.include_router(oauth.router)
-app.include_router(demo.router)
 app.include_router(internal.router)
 
 

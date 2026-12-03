@@ -14,16 +14,12 @@ from app import presence
 from app.api import deps
 from app.api.routes import (
     announcements,
-    blog,
-    leads,
     message_actions,
     message_reports,
     messages,
     notifications,
-    marketing,
     outbound,
     teacher_feedback,
-    visitors,
 )
 from app.settings import get_settings
 
@@ -55,19 +51,6 @@ app.include_router(message_reports.router)
 app.include_router(notifications.router)
 app.include_router(outbound.router)
 app.include_router(teacher_feedback.router)
-# Public: the marketing site's demo form. No auth, no tenant — the person
-# filling it in does not have either yet.
-app.include_router(leads.router)
-# Marketing: the site tracker's event sink (public) and the key-gated summary
-# of demo requests and visits behind skolarbot.com/admin.
-app.include_router(marketing.router)
-# The skolarbot.com blog: public reads, and the editor for signed-in blog writers.
-app.include_router(blog.public)
-app.include_router(blog.admin)
-# The portal pop-up asking a visitor's email, and the blog's "why are you
-# leaving?" form; both listed on skolarbot.com/admin.
-app.include_router(visitors.marketing)
-app.include_router(visitors.blog)
 
 
 @app.get("/", tags=["meta"])

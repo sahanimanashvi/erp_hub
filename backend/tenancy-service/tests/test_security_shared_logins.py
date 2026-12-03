@@ -62,7 +62,7 @@ def auth_state(monkeypatch):
             pass
 
         async def get(self, _id):
-            return SimpleNamespace(name="Green Valley")
+            return SimpleNamespace(name="Green Valley", slug="green-valley")
 
     class _Activity:
         def __init__(self, _db):

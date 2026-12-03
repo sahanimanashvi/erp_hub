@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Skolar ERP on this server: one command for everything. Run as the `skolar`
+# user, from anywhere (sudo -iu skolar, then ~/skolar-erp/erp <command>).
+#
+#   erp up                 build what changed, migrate, start everything
+#   erp down               stop everything (data stays in data/)
+#   erp ps | logs [svc]    state, and logs (follow with: erp logs -f backend)
+#   erp restart [svc]      restart one service, or all
+#   erp backup             database + uploads into data/backups (kept 14 days)
+#   erp superadmin         create the platform admin from .env, if missing
+#   erp reset-2fa <email>  clear an authenticator (lost phone), sign it out
+#   erp set-password <email>   asks for a new password (12+), signs it out
+#   erp update <file.tgz>  new code: unpack to app.new, swap, rebuild, start
+#   erp rollback           back to the code before the last update
+#   erp psql               a database shell, as the owner
+#   erp dc <args>          any docker compose command, on this stack
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+cd "$ROOT"
+
+[ "$(id -u)" -ne 0 ] || { echo "Run as the skolar user, not root." >&2; exit 1; }
+# Rootless Docker: this user's own daemon.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DOCKER_HOST="${DOCKER_HOST:-unix://$XDG_RUNTIME_DIR/docker.sock}"
+
+[ -f .env ] || { echo ".env is missing (copy app/deploy/env.example and fill it)." >&2; exit 1; }
+# Secrets: readable by this user only.
+[ "$(stat -c %a .env)" = 600 ] || chmod 600 .env
+
+dc() { docker compose --project-directory "$ROOT" -f "$ROOT/compose.yaml" "$@"; }
+
+sync_files() {
+  # The repository's copies are the real ones; these are what runs.
+  install -m 0644 app/deploy/compose.yaml compose.yaml
+  install -m 0755 app/deploy/erp erp
+  install -m 0644 app/deploy/README.md README.md
+  mkdir -p data/postgres data/redis data/mosquitto data/uploads data/backups
+  # The backups: this user's only. Not data/postgres: inside the container it
+  # is root's, and the database's own user must pass through it to its pgdata
+  # (700, its own). The folders above (750) keep other users out of both.
+  chmod 700 data/backups
+}
+
+case "${1:-}" in
+  up)
+    sync_files
+    dc build --pull
+    dc up -d --remove-orphans
+    dc ps
+    ;;
+  down) dc down ;;
+  ps) dc ps ;;
+  logs) shift; dc logs --tail=200 "$@" ;;
+  restart) shift; dc restart "$@" ;;
+  backup)
+    ts="$(date -u +%Y%m%d-%H%M%S)"
+    mkdir -p data/backups
+    dc exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "data/backups/db-$ts.dump.part"
+    mv "data/backups/db-$ts.dump.part" "data/backups/db-$ts.dump"
+    tar -C data -czf "data/backups/uploads-$ts.tar.gz" uploads
+    chmod 600 data/backups/*
+    find data/backups -type f -mtime +14 -delete
+    echo "backup: data/backups/db-$ts.dump, data/backups/uploads-$ts.tar.gz"
+    ;;
+  superadmin) dc run --rm tool create-superadmin ;;
+  reset-2fa) shift; dc run --rm tool reset-2fa "${1:?email}" ;;
+  set-password)
+    shift
+    read -rsp "New password (12+ characters): " pw; echo
+    NEW_PASSWORD="$pw" dc run --rm -e NEW_PASSWORD tool set-password "${1:?email}"
+    ;;
+  update)
+    shift
+    tarball="$(readlink -f "${1:?the new code, a .tgz made by git archive}")"
+    rm -rf app.new && mkdir app.new
+    tar -xzf "$tarball" -C app.new
+    [ -f app.new/deploy/compose.yaml ] || { echo "not a Skolar ERP tarball" >&2; rm -rf app.new; exit 1; }
+    # Readable by the containers' own users whatever umask unpacked it (077 made
+    # the code unreadable to them once).
+    chmod -R u=rwX,go=rX app.new
+    "$0" backup
+    rm -rf app.prev
+    mv app app.prev && mv app.new app
+    # The new code's own helper takes over from here (install = a new file, so
+    # this running script is not overwritten under bash's feet).
+    install -m 0755 app/deploy/erp erp
+    exec "$ROOT/erp" up
+    ;;
+  rollback)
+    [ -d app.prev ] || { echo "no previous code to go back to" >&2; exit 1; }
+    mv app app.failed && mv app.prev app && rm -rf app.failed
+    install -m 0755 app/deploy/erp erp
+    exec "$ROOT/erp" up
+    ;;
+  psql) dc exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' ;;
+  dc) shift; dc "$@" ;;
+  *) sed -n '2,18p' "$0"; exit 1 ;;
+esac

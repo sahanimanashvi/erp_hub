@@ -112,6 +112,8 @@ class InternalSetPassword(BaseModel):
     # When true, email the (temporary) password to the user so they can sign in.
     email_credentials: bool = False
     school_name: str | None = None
+    # The school's address label: the email then links to its own sign-in page.
+    school_slug: str | None = None
     role: str | None = None
     # On whose behalf: a school (school_id), or the platform (a super-admin
     # route). One of the two is required; see app/login_owner.py.
@@ -156,7 +158,7 @@ async def set_password(
     if body.email_credentials:
         emailed = await send_temp_password_email(
             settings, to=user.email, password=body.password,
-            school_name=body.school_name, role=body.role,
+            school_name=body.school_name, role=body.role, school_slug=body.school_slug,
         )
     return {"id": str(user.id), "email": user.email, "emailed": emailed}
 

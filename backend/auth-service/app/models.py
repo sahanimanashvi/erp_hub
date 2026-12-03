@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 
 from skolar_common.database import Base
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -53,6 +53,15 @@ class User(TimestampMixin, Base):
         UUID(as_uuid=True), nullable=True, index=True
     )
 
+    # Authenticator app (app/services/two_factor.py): the TOTP secret, encrypted;
+    # when it was switched on (null: none, or made but not yet confirmed with a
+    # code); and the time step of the last accepted code, so no code works twice.
+    totp_secret: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
@@ -75,43 +84,3 @@ class RefreshToken(TimestampMixin, Base):
     replaced_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="refresh_tokens")
-
-
-class DemoVisitor(TimestampMixin, Base):
-    """Someone who asked to try the demo, and the identity we meter them by.
-
-    The demo signs everyone into ONE seeded account, which is right for showing
-    the product and useless for telling two people apart: every visitor is the
-    same ``user_id``, so the AI's four free credits would be four credits for the
-    entire internet between them.
-
-    This is the row that makes a visitor a person. They give a name and an email
-    at the door, we mint them a token whose subject is THIS row's id, and every
-    request they make afterwards carries it. The portal login underneath is
-    untouched — they still sign into the shared demo account, and it still grants
-    exactly the access it always did.
-
-    So the row does two jobs at once, which is why it is worth a table rather
-    than a cookie: it separates one visitor's credits from another's, and it is
-    the list of who has been trying the product.
-    """
-
-    __tablename__ = "demo_visitors"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
-    )
-    # Lower-cased on the way in so "A@x.com" and "a@x.com" are one visitor and
-    # not two sets of free credits.
-    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True, index=True)
-    name: Mapped[str] = mapped_column(String(200), nullable=False)
-    phone: Mapped[str | None] = mapped_column(String(32))
-    school_name: Mapped[str | None] = mapped_column(String(200))
-    # How they identified themselves: "form" | "google".
-    source: Mapped[str] = mapped_column(String(16), default="form", nullable=False)
-    # Returning visitors are the interesting ones, so count them rather than
-    # only keeping a first-seen date.
-    visits: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    last_seen_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )

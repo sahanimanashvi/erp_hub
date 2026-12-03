@@ -4,7 +4,6 @@ import "./globals.css";
 // One look for every data table, over each screen's own classes.
 import "../../styles/data-table.css";
 import { Providers } from "./providers";
-import { PortalEmailPrompt } from "@/components/visitors/PortalEmailPrompt";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
 // Poppins is the brand's display/button face, the same one the marketing site
@@ -28,7 +27,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={`${inter.variable} ${poppins.variable}`} suppressHydrationWarning>
       <body className="font-sans">
         <Providers>{children}</Providers>
-        <PortalEmailPrompt portal="principal" />
       </body>
     </html>
   );

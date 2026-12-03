@@ -61,7 +61,7 @@ def wired(monkeypatch):
             pass
 
         async def get(self, _id):
-            return SimpleNamespace(name="Green Valley")
+            return SimpleNamespace(name="Green Valley", slug="green-valley")
 
     async def _log(*_a, **_k):
         return None

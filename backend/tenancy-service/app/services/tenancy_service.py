@@ -11,6 +11,7 @@ from skolar_common.module_access import OFFICE_ROLES
 from skolar_common.rbac import ROLE_PERMISSIONS, Permission, Role
 from skolar_common.reserved import is_reserved_subdomain
 from skolar_common.security import create_token
+from skolar_common.sites import WrongSiteError
 
 from app.repositories import MembershipRepository, SchoolRepository
 from app.schemas import MembershipCreate, SchoolCreate
@@ -137,12 +138,20 @@ class ContextService:
         schools: SchoolRepository | None = None,
         impersonator: str | None = None,
         office: OfficeLoader | None = None,
+        tie: dict | None = None,
     ) -> tuple[str, str, int]:
         # A "Log in as" token (see impersonate) is used, never exchanged: a fresh
         # token minted from it would drop the mark and restart the clock, so the
         # 30-minute visit could be renewed for as long as anyone liked.
         if impersonator:
             raise ForbiddenError("This session was opened by the principal and cannot be renewed")
+        # A session made on one school's own address enters that school only
+        # (skolar_common.sites), whatever other schools the person belongs to.
+        if tie and str(school_id) != tie.get("bnd"):
+            raise WrongSiteError(
+                "This session was signed in at another school's address. "
+                "Sign in at that school's own address to open it."
+            )
         # The platform superadmin may act in ANY school without a membership;
         # everyone else needs an active membership in that school. ``role``
         # disambiguates when the user holds several memberships in one school.
@@ -178,6 +187,8 @@ class ContextService:
         # "system".
         if email:
             claims["email"] = email
+        if tie:
+            claims.update(tie)
         token = create_token(
             subject=user_id,
             secret=self.s.jwt_secret_key,
@@ -193,6 +204,7 @@ class ContextService:
         school_id: str | None, target_user_id: str, target_user: dict | None,
         schools: SchoolRepository, allowed_roles: frozenset[str] = IMPERSONABLE_ROLES,
         office: OfficeLoader | None = None,
+        tie: dict | None = None,
     ):
         """A school-scoped token for one of the school's staff, minted for its principal.
 
@@ -256,6 +268,9 @@ class ContextService:
             claims["email"] = target_user["email"]
         if actor_email:
             claims["imp_email"] = actor_email
+        # Opened from a session tied to this school's address: so is this one.
+        if tie:
+            claims.update(tie)
         token = create_token(
             subject=str(target_uuid),
             secret=self.s.jwt_secret_key,

@@ -38,6 +38,7 @@ import os
 # why RESERVED_SUBDOMAINS_EXTRA exists (below) as the no-deploy stopgap.
 _PORTAL_SUBDOMAINS = frozenset({
     "admin",        # Super Admin      :3005
+    "superadmin",   # Super Admin, when ADMIN_SUBDOMAIN=superadmin (sites.py)
     "app",          # Principal        :3004
     "student",      # Student          :3001
     "staff",        # Teacher          :3002

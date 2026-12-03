@@ -20,6 +20,15 @@ const GATEWAY_URL = process.env.GATEWAY_URL || "http://localhost:8000";
 
 /** Hostnames that are the platform itself, never a school. */
 const PLATFORM_HOSTS = new Set(["localhost", "127.0.0.1", "0.0.0.0"]);
+/**
+ * Names the website in front reaches this app by: loopback, plus SITE_PROXY_HOSTS
+ * (in Docker, this container's service name, "school-site"). Only the website
+ * reaches those, so the visitor's Host it passes on is believed.
+ */
+const PROXY_HOSTS = new Set([
+  ...PLATFORM_HOSTS,
+  ...(process.env.SITE_PROXY_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
+]);
 
 export type NavItem = { label: string; path: string; children: NavItem[] };
 
@@ -67,7 +76,15 @@ export type Section = {
 
 /** The school slug this request is addressed to, or null if it is not a school. */
 export async function resolveSlug(searchSlug?: string): Promise<string | null> {
-  const host = (await headers()).get("host") ?? "";
+  const h = await headers();
+  let host = h.get("host") ?? "";
+  // With every school at its own address the website is the one door
+  // (frontend/website/middleware.ts): it reaches this app on a loopback address
+  // and passes the visitor's Host on as X-Forwarded-Host. Only then: a visitor
+  // reaching this app by its public name is addressed by that name, as before.
+  if (PROXY_HOSTS.has((host.split(":")[0] ?? "").toLowerCase())) {
+    host = h.get("x-forwarded-host")?.split(",")[0]?.trim() || host;
+  }
   const hostname = (host.split(":")[0] ?? "").toLowerCase();
 
   // Dev escape hatch. Gated on NODE_ENV so it cannot be used in production.

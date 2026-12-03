@@ -1,14 +1,10 @@
 import type { MetadataRoute } from "next";
 
 /**
- * Crawl rules. Everything public is open; the two things that are not pages
- * for search — the key-gated marketing dashboard and the API surface — are
- * closed. /v2 was the redesign preview; it now 308-redirects to /.
+ * Nothing here is for search engines: every address is a school's sign-in and
+ * its private portals, or the platform's console. The public website, with its
+ * own robots and sitemap, is a separate project.
  */
 export default function robots(): MetadataRoute.Robots {
-  return {
-    rules: [{ userAgent: "*", allow: "/", disallow: ["/admin", "/api/", "/site-preview"] }],
-    sitemap: "https://skolarbot.com/sitemap.xml",
-    host: "https://skolarbot.com",
-  };
+  return { rules: [{ userAgent: "*", disallow: "/" }] };
 }
