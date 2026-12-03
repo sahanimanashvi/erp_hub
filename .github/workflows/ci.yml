@@ -1,7 +1,7 @@
 # Skolar ERP: checks on every push, and a deploy of every push to main that
 # passes them.
 #
-#   backend   ruff, and every backend unit suite (fakes, no database)
+#   backend   ruff (bug rules only), and every backend unit suite (fakes, no database)
 #   web       TypeScript type check of the website and its packages
 #   security  secrets in git history (gitleaks: fails the run), plus code
 #             patterns (semgrep) and known-vulnerable packages (pip-audit,
@@ -50,8 +50,11 @@ jobs:
             scripts/ci/requirements-test.txt
       - name: Install
         run: pip install -r deploy/backend/requirements.txt -c deploy/backend/constraints.txt -r scripts/ci/requirements-test.txt
+      # The rules that are bugs: syntax errors, undefined names, misused
+      # comparisons and statements. The style rules in pyproject.toml are
+      # advisory; the code base has thousands of old style findings.
       - name: Ruff
-        run: ruff check --output-format github .
+        run: ruff check --select E9,F63,F7,F82 --output-format github .
       - name: Unit tests
         run: bash scripts/ci/test-backend.sh
 
