@@ -122,6 +122,12 @@ async def put_setting(
 ) -> SchoolSettingOut:
     if key in _PRINCIPAL_ONLY_SETTINGS and not _is_head(principal):
         raise ForbiddenError("Only the principal can change this setting.")
+    # Pay rules and leave allotments decide every payslip and every leave
+    # balance. Reading them needs HR_READ (above), and writing them took only
+    # ERP_MANAGE, which any office module gives (a transport clerk could rewrite
+    # the school's pay rules without being able to read them).
+    if key in _HR_SETTINGS and not (principal.has(Permission.HR_READ) and principal.has(Permission.STAFF_WRITE)):
+        raise ForbiddenError("Only the HR office can change this setting.")
     repo = SchoolSettingRepository(db)
     rows, _total = await repo.list_paginated(limit=1, offset=0, key=key)
     # Checked on what this save changes (app/setting_rules.py).

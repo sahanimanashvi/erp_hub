@@ -26,6 +26,7 @@ os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-0123456789abcdef")
 
 from skolar_common.exceptions import AppError  # noqa: E402
+from skolar_common.rbac import Principal, Role  # noqa: E402
 
 from app.api.routes import payroll_files as pf  # noqa: E402
 
@@ -56,7 +57,8 @@ class _Db:
 
 def _save(stored: dict, body: dict) -> dict:
     me = _staff(stored)
-    return asyncio.run(pf.save_details(str(me.id), pf.DetailsIn(**body), None, _Db(me)))
+    office = Principal(user_id=str(uuid.uuid4()), school_id=str(uuid.uuid4()), role=Role.HR)
+    return asyncio.run(pf.save_details(str(me.id), pf.DetailsIn(**body), office, _Db(me)))
 
 
 # ---- the mode itself --------------------------------------------------------

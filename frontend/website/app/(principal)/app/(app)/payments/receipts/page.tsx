@@ -47,6 +47,10 @@ export default function ReceiptsPage() {
   const setYearId = (v: string) => { setYearRaw(v); setClassRaw(""); setSectionId(""); };
   const setClassId = (v: string) => { setClassRaw(v); setSectionId(""); };
   const [confirm, setConfirm] = useState<Receipt | null>(null);
+  // Why the receipt is being cancelled: the server requires it (3+ characters)
+  // and writes it into the audit trail, so a revert can be explained later.
+  const [reason, setReason] = useState("");
+  const reasonOk = reason.trim().length >= 3;
 
   const listQ = useQuery({
     queryKey: ["receipts", start, end, status],
@@ -55,7 +59,7 @@ export default function ReceiptsPage() {
   });
 
   const revertM = useMutation({
-    mutationFn: (id: string) => api.revertPayment(id),
+    mutationFn: ({ id, why }: { id: string; why: string }) => api.revertPayment(id, why),
     onSuccess: (r) => {
       notify(`Receipt ${receiptNo(r)} reverted — ${inr(r.amount)} put back on '${r.invoice_title ?? "the invoice"}'`);
       void qc.invalidateQueries({ queryKey: ["receipts"] });
@@ -157,7 +161,7 @@ export default function ReceiptsPage() {
                       </td>
                       <td className="px-5 py-3 text-right">
                         {!reverted && (
-                          <button onClick={() => setConfirm(r)} disabled={revertM.isPending} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50">
+                          <button onClick={() => { setReason(""); setConfirm(r); }} disabled={revertM.isPending} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50">
                             <RotateCcw className="h-3.5 w-3.5" /> Revert
                           </button>
                         )}
@@ -175,11 +179,32 @@ export default function ReceiptsPage() {
       {confirm && (
         <ConfirmModal
           title={`Revert receipt ${receiptNo(confirm)}?`}
-          message={`${inr(confirm.amount)} received from ${confirm.student_name ?? "the payer"} for '${confirm.invoice_title ?? "fees"}' will be cancelled and put back onto the invoice as outstanding. The receipt is kept and listed in the Cancelled Receipts.`}
+          message={
+            <div className="space-y-3">
+              <p>{`${inr(confirm.amount)} received from ${confirm.student_name ?? "the payer"} for '${confirm.invoice_title ?? "fees"}' will be cancelled and put back onto the invoice as outstanding. The receipt is kept and listed in the Cancelled Receipts.`}</p>
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-slate-600">Reason (kept in the audit log)</span>
+                <textarea
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  maxLength={500}
+                  rows={2}
+                  placeholder="e.g. Recorded against the wrong invoice"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-accent-400 focus:outline-none"
+                />
+              </label>
+            </div>
+          }
           confirmLabel="Revert receipt"
           tone="danger"
+          busy={!reasonOk}
           onClose={() => setConfirm(null)}
-          onConfirm={() => { const id = confirm.id; setConfirm(null); revertM.mutate(id); }}
+          onConfirm={() => {
+            if (!reasonOk) return;
+            const id = confirm.id;
+            setConfirm(null);
+            revertM.mutate({ id, why: reason.trim() });
+          }}
         />
       )}
       <Toast message={toast} />

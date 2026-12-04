@@ -361,13 +361,21 @@ class TeacherFeedbackSummary(BaseModel):
 
 
 # ---- Outbound messages (the portal's send screens) ----
+#: The longest message a send may carry. A send goes to every address on file
+#: for its audience, so an unbounded body was an unbounded bill: an SMS is
+#: charged per 160-character part and a WhatsApp text stops at 4,096. This is
+#: room for a long e-mail; a body past it is refused, not cut.
+OUTBOUND_BODY_MAX = 5000
+
+
 class OutboundSend(BaseModel):
     """A send from one of the communication screens.
 
     ``body`` is ``min_length=1`` after stripping: an empty message still costs
     the school an SMS and tells the reader nothing, so it is refused here rather
     than fanned out to 361 people. The screens block it too — this is the half
-    that cannot be bypassed from a console.
+    that cannot be bypassed from a console. It is capped at
+    ``OUTBOUND_BODY_MAX`` for the same reason.
     """
 
     channel: str = Field(pattern=r"^(sms|email|app|whatsapp|diary)$")
@@ -395,6 +403,8 @@ class OutboundSend(BaseModel):
     def _body_has_content(self) -> "OutboundSend":
         if not (self.body or "").strip():
             raise ValueError("Message body is required")
+        if len(self.body) > OUTBOUND_BODY_MAX:
+            raise ValueError(f"The message is too long: keep it under {OUTBOUND_BODY_MAX:,} characters.")
         if self.audience_type in ("role", "section") and not (self.audience_value or "").strip():
             raise ValueError("Select who this message is for")
         if self.audience_type in ("students", "staff") and not self.ids:

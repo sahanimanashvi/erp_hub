@@ -22,6 +22,12 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import EXTERNAL_PROVIDER, AiUsage
+from app.settings import get_settings
+
+# Marking is billed to the teacher who set the task, once per hand-in, but it
+# is the class's work: it counts against the school's allowance, never against
+# the teacher's own (the control plane applies the same rule, app.policy).
+_CLASS_WORK = "grading"
 
 # A school with no policy has not taken the AI Tutor plan.
 _TUTOR_NOT_TAKEN = (
@@ -67,7 +73,7 @@ def refusal(
             ),
         )
     user_cap = int(policy.get("user_monthly_tokens") or 0)
-    if user_cap and user_used >= user_cap:
+    if user_cap and group != _CLASS_WORK and user_used >= user_cap:
         return 429, "ai_user_token_limit", "You have used your AI allowance for this month."
     return None
 
@@ -115,8 +121,15 @@ async def tokens_used(session: AsyncSession, school_id, actor_id: str | None = N
         AiUsage.provider != EXTERNAL_PROVIDER,
     )
     if actor_id:
-        q = q.where(AiUsage.actor_id == actor_id)
+        q = q.where(AiUsage.actor_id == actor_id, AiUsage.feature != _CLASS_WORK)
     return int(await session.scalar(q) or 0)
+
+
+def default_allowances() -> dict:
+    """The caps for a school no plan has been pushed to (settings)."""
+    st = get_settings()
+    return {"monthly_tokens": st.ai_default_monthly_tokens,
+            "user_monthly_tokens": st.ai_default_user_monthly_tokens}
 
 
 def checker(session_factory: async_sessionmaker[AsyncSession], *, enforce_tokens: bool):
@@ -129,7 +142,13 @@ def checker(session_factory: async_sessionmaker[AsyncSession], *, enforce_tokens
             await enter_platform_scope(s)
             policy = await load(s, school_id)
             if not policy:
-                return refusal(None, feature)
+                no = refusal(None, feature)
+                if no or not enforce_tokens:
+                    return no
+                # No plan pushed yet. This used to mean no allowance at all,
+                # so a server calling a provider directly spent without limit
+                # until someone set a plan; it gets the default caps instead.
+                policy = default_allowances()
             school_used = user_used = 0
             if enforce_tokens:
                 if policy.get("monthly_tokens"):
@@ -141,4 +160,5 @@ def checker(session_factory: async_sessionmaker[AsyncSession], *, enforce_tokens
     return check
 
 
-__all__ = ["checker", "load", "refusal", "summary", "tokens_used", "trial_limit"]
+__all__ = ["checker", "default_allowances", "load", "refusal", "summary", "tokens_used",
+           "trial_limit"]

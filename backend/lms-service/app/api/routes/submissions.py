@@ -9,7 +9,7 @@ from skolar_common.rbac import Permission, Principal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, get_tenant_db, require
-from app.api.scope import assert_course_in_scope, assert_own_student_id
+from app.api.scope import assert_course_in_scope, assert_own_student_id, assert_teaches
 from app.api.serialize import orm_to_dict as _ser
 from app.repositories import (
     AssignmentRepository,
@@ -61,9 +61,16 @@ async def submit(
 async def list_submissions(
     assignment_id: str,
     pg: PaginationParams = Depends(),
-    _: Principal = Depends(_read_sub),
+    principal: Principal = Depends(_read_sub),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> Page[SubmissionOut]:
+    # Every teacher holds SUBMISSION_READ; the course has to be theirs or their
+    # class's, or any teacher could read any class's work by assignment id.
+    assignment = await AssignmentRepository(db).get(assignment_id)
+    if assignment is None:
+        raise NotFoundError("Assignment not found")
+    course = await CourseRepository(db).get(str(assignment.course_id))
+    await assert_teaches(course, principal, db, what="assignment")
     rows, total = await SubmissionRepository(db).list_paginated(
         limit=pg.limit, offset=pg.offset, assignment_id=assignment_id
     )

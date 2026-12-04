@@ -53,7 +53,7 @@ def _principal(user_id: str = "shared-demo-user") -> Principal:
 def test_identity_prefers_the_verified_token_over_the_shared_account():
     req = _Req({trial.IDENTITY_HEADER: f"Bearer {_token('person-1', email='a@gmail.com')}"})
     who = trial.identity_of(req, _principal(), secret=SECRET, algorithm=ALGO)
-    assert who.key == "g:person-1"
+    assert who.key == "u:person-1"     # the user's own key, as signed in
     assert who.email == "a@gmail.com"
     assert who.verified
 
@@ -71,7 +71,7 @@ def test_two_people_on_the_same_seeded_login_are_two_identities():
 def test_bearer_prefix_is_optional():
     bare = trial.identity_of(_Req({trial.IDENTITY_HEADER: _token("p1")}),
                              _principal(), secret=SECRET, algorithm=ALGO)
-    assert bare.key == "g:p1"
+    assert bare.key == "u:p1"
 
 
 def test_a_forged_token_falls_back_to_the_shared_bucket_not_a_fresh_one():
@@ -97,8 +97,11 @@ def test_no_header_means_the_shared_account():
 
 
 def test_identity_namespaces_cannot_collide():
-    """A portal user id must never be able to impersonate a token subject."""
-    token_sub = trial.identity_of(_Req({trial.IDENTITY_HEADER: _token("abc")}),
+    """A portal user id must never be able to impersonate a demo visitor.
+
+    (A user's own access token is the same person as their portal sign-in, and
+    shares its key on purpose: see test_security_trial_one_key.py.)"""
+    token_sub = trial.identity_of(_Req({trial.IDENTITY_HEADER: _token("abc", kind="identity")}),
                                   _principal(), secret=SECRET, algorithm=ALGO)
     portal = trial.identity_of(_Req(), _principal("abc"), secret=SECRET, algorithm=ALGO)
     assert token_sub.key != portal.key

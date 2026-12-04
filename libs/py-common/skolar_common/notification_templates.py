@@ -135,18 +135,28 @@ def render(template: str, values: dict[str, object]) -> str:
     return _PLACEHOLDER.sub(one, template or "")
 
 
-async def load_document(db: AsyncSession) -> dict:
+_DOCUMENT = text(f"SELECT value FROM school_settings WHERE key = '{SETTINGS_KEY}' LIMIT 1")  # noqa: S608 — a module constant, not input
+_SCHOOL_DOCUMENT = text(
+    f"SELECT value FROM school_settings WHERE key = '{SETTINGS_KEY}' "  # noqa: S608 — a module constant, not input
+    "AND school_id = CAST(:sid AS uuid) LIMIT 1"
+)
+
+
+async def load_document(db: AsyncSession, *, school_id=None) -> dict:
     """The school's notification-template document, or {}.
 
-    Read through the tenant session, so RLS keeps it to the caller's own school.
+    Pass ``school_id`` whenever it is known. Without it the read relies on RLS
+    alone to mean "this school", and a sender on an RLS-bypassing session (the
+    Razorpay webhook credits payments in one, payment-service ``system_session``)
+    got whichever school's document came first: a family was told of their
+    payment in another school's wording.
     Never raises: a sender must not fail because a settings row is missing.
     """
     try:
-        row = (
-            await db.execute(
-                text(f"SELECT value FROM school_settings WHERE key = '{SETTINGS_KEY}' LIMIT 1")  # noqa: S608 — a module constant, not input
-            )
-        ).first()
+        if school_id:
+            row = (await db.execute(_SCHOOL_DOCUMENT, {"sid": str(school_id)})).first()
+        else:
+            row = (await db.execute(_DOCUMENT)).first()
     except Exception as exc:  # noqa: BLE001 — wording must never break a send
         log.warning("notification templates unreadable: %s", exc)
         return {}
@@ -204,14 +214,15 @@ async def render_event(
     fallback_subject: str,
     fallback_body: str,
     values: dict[str, object] | None = None,
+    school_id=None,
 ) -> tuple[str, str]:
     """The subject and body to send for one event, worded by the school if it has.
 
     The one call a sender makes. Falls back to the caller's own wording whenever
     the school has not configured this event, has archived it, or the document
-    cannot be read.
+    cannot be read. ``school_id``: the school sending it (see ``load_document``).
     """
-    row = find(await load_document(db), event_key)
+    row = find(await load_document(db, school_id=school_id), event_key)
     subject, body = wording(row, fallback_subject=fallback_subject, fallback_body=fallback_body)
     values = values or {}
     return render(subject, values), render(body, values)

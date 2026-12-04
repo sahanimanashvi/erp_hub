@@ -86,8 +86,10 @@ class Plan(_Stamped, Base):
     # ERP modules the plan includes (skolar_common.modules). NULL = every module,
     # including ones added later; [] = the core ERP only.
     modules: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
-    ai_monthly_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
-    ai_user_monthly_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    # Tokens a month, per school and per person; -1 = no limit, chosen on
+    # purpose (see policy.DEFAULT_MONTHLY_TOKENS and migration 0005).
+    ai_monthly_tokens: Mapped[int] = mapped_column(BigInteger, default=5_000_000, nullable=False)
+    ai_user_monthly_tokens: Mapped[int] = mapped_column(BigInteger, default=200_000, nullable=False)
     # Free assistant chats per person before the upgrade prompt; 0 = no trial.
     ai_trial_chats: Mapped[int] = mapped_column(Integer, default=4, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

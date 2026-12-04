@@ -26,7 +26,12 @@ from app.schemas import ReportCreate, ReportOut
 router = APIRouter(prefix="/api/ai", tags=["reports"])
 
 _reports = require(Permission.AI_REPORTS)
-_read = require(Permission.AI_TUTOR)
+# Reading the reports is staff-only too. It was AI_TUTOR, which every student
+# and parent holds, so any of them could list every report in the school: each
+# child's name, the narrative about their marks, and drafts no one had signed
+# off. No family screen reads this list (the reports reach home, if at all,
+# through the school), so the staff permission that writes them reads them.
+_read = _reports
 
 _KIND_TITLES = {
     "performance": "Performance Report",

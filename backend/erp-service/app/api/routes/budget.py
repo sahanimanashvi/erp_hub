@@ -24,18 +24,22 @@ from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from skolar_common.audit import record_audit
 from skolar_common.exceptions import ConflictError, NotFoundError, ValidationError
-from skolar_common.rbac import Permission, Principal
+from skolar_common.rbac import Permission, Principal, Role
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import active_school_id, get_tenant_db, require
+from app.api.deps import active_school_id, get_tenant_db, require, require_roles
 from app.api.routes.ledger import _sync
 from app.school_clock import school_now
 
 router = APIRouter(prefix="/api/erp", tags=["budget"])
 
 _books = require(Permission.FEE_MANAGE)   # accountant and principal draw it up
-_approve = require(Permission.ERP_MANAGE)  # the principal signs it off
+# The principal signs it off. This was ERP_MANAGE, which every office module
+# adds (skolar_common/module_access.py), so a transport clerk could approve or
+# reopen the year's budget and approve capital spending. It follows the
+# principal's role, as the payment gateway's settings do (setup.py).
+_approve = require_roles(Role.PRINCIPAL, Role.SUPERADMIN)
 
 MONTHS = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
+import structlog
+from skolar_common.auth import end_sessions
 from skolar_common.exceptions import UnauthorizedError
 from skolar_common.security import TokenError, create_token, decode_token
 from skolar_common.sites import OTHER, Site
@@ -23,6 +25,8 @@ from app.settings import AuthSettings
 #: (user, site) -> the claims tying a session to that site, or None (site_binding).
 Binder = Callable[[User, Site], Awaitable[dict | None]]
 
+_log = structlog.get_logger("auth.tokens")
+
 
 class TokenService:
     def __init__(
@@ -30,10 +34,13 @@ class TokenService:
         settings: AuthSettings,
         refresh_repo: RefreshTokenRepository,
         user_repo: UserRepository,
+        redis=None,
     ) -> None:
         self.s = settings
         self.refresh_repo = refresh_repo
         self.user_repo = user_repo
+        # Where ended sessions are marked (skolar_common.auth.end_sessions).
+        self.redis = redis
 
     def _access_claims(self, user: User) -> dict:
         # Identity-only claims. School context + role are added by the (Module 3)
@@ -121,6 +128,24 @@ class TokenService:
                                algorithms=[self.s.jwt_algorithm])["jti"]
         await self.refresh_repo.revoke(stored, replaced_by=new_jti)
         return new_access, new_refresh
+
+    async def end_all_sessions(self, user_id) -> None:
+        """Sign the user out everywhere, now.
+
+        Revoking the refresh tokens alone stops renewal, but every access token
+        already handed out kept working until its own ``exp``: whoever had
+        stolen one stayed in after the password they used was changed. The
+        mark set here makes every service refuse those tokens too. Best effort
+        on the Redis side, like the rate limiters: an outage there must not
+        fail the password change itself.
+        """
+        await self.refresh_repo.revoke_all_for_user(user_id)
+        if self.redis is None:
+            return
+        try:
+            await end_sessions(self.redis, user_id)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("end_sessions_failed", user_id=str(user_id), error=repr(exc))
 
     async def revoke_refresh(self, refresh_token: str) -> None:
         try:

@@ -81,7 +81,7 @@ def _run(coro, monkeypatch):
 
     monkeypatch.setattr(routes, "_page_paths", paths)
     monkeypatch.setattr(routes, "active_school_id", lambda _p: SCHOOL)
-    monkeypatch.setattr(routes, "_school_from_preview_token", lambda _t: SCHOOL)
+    monkeypatch.setattr(routes, "_school_from_preview_token", lambda _t, **_k: SCHOOL)
     return asyncio.run(coro)
 
 

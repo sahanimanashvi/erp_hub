@@ -231,7 +231,7 @@ function AllowanceField({ label, value, planCap, onChange, error }: {
   return (
     <Field label={label}>
       <select value={value.mode} onChange={(e) => onChange({ ...value, mode: e.target.value as Allowance["mode"] })} className={inp}>
-        <option value="plan">As the plan ({planCap ? fmtTokens(planCap) : "no limit"})</option>
+        <option value="plan">As the plan ({planCap && planCap > 0 ? fmtTokens(planCap) : "no limit"})</option>
         <option value="set">Set for this school</option>
         <option value="none">No limit</option>
       </select>
@@ -269,7 +269,7 @@ function EditSchool({ school, plans, onClose, notify }: { school: CpSchool; plan
   // has no cap gave a school unmetered AI without anyone choosing that.
   const tokensError =
     tokens.mode === "set" && !whole(tokens.value) ? "Enter the tokens a month, a whole number above 0."
-      : aiOn && tokens.mode === "plan" && plan && !plan.ai_monthly_tokens ? "The plan sets no limit. Enter an allowance, or choose No limit."
+      : aiOn && tokens.mode === "plan" && plan && plan.ai_monthly_tokens <= 0 ? "The plan sets no limit. Enter an allowance, or choose No limit."
         : null;
   const userTokensError = userTokens.mode === "set" && !whole(userTokens.value) ? "Enter the tokens a month, a whole number above 0." : null;
 
@@ -346,7 +346,9 @@ function EditSchool({ school, plans, onClose, notify }: { school: CpSchool; plan
 
 const BLANK_PLAN: CpPlan = {
   code: "", name: "", description: "", price_monthly: 0, price_per_student: false, currency: "INR", ai_enabled: true, ai_features: [],
-  ai_monthly_tokens: 0, ai_user_monthly_tokens: 0, ai_trial_chats: 0, modules: null, active: true, sort: 10, schools: 0,
+  // A new plan starts with the platform's default allowances (control-plane
+  // app.policy); -1 is "no limit", which the super admin types on purpose.
+  ai_monthly_tokens: 5_000_000, ai_user_monthly_tokens: 200_000, ai_trial_chats: 0, modules: null, active: true, sort: 10, schools: 0,
 };
 
 function Plans({ notify }: { notify: (m: string) => void }) {
@@ -397,8 +399,8 @@ function Plans({ notify }: { notify: (m: string) => void }) {
               )}
               <li>AI: {p.ai_enabled ? (p.ai_features.length ? p.ai_features.map(featureLabel).join(", ") : "every feature") : "off"}</li>
               <li>Student AI tutor (Skolar AI): {p.ai_enabled && (!p.ai_features.length || p.ai_features.includes("tutor")) ? "included" : "not included"}</li>
-              <li>School allowance: {p.ai_monthly_tokens ? `${fmtTokens(p.ai_monthly_tokens)} tokens/month` : "no limit"}</li>
-              <li>Per person: {p.ai_user_monthly_tokens ? `${fmtTokens(p.ai_user_monthly_tokens)} tokens/month` : "no limit"}</li>
+              <li>School allowance: {p.ai_monthly_tokens > 0 ? `${fmtTokens(p.ai_monthly_tokens)} tokens/month` : "no limit"}</li>
+              <li>Per person: {p.ai_user_monthly_tokens > 0 ? `${fmtTokens(p.ai_user_monthly_tokens)} tokens/month` : "no limit"}</li>
               <li>Assistant free trial: {p.ai_trial_chats ? `${p.ai_trial_chats} chats` : "none"}</li>
             </ul>
             <div className="mt-auto flex gap-1.5 pt-4">
@@ -471,8 +473,8 @@ function EditPlan({ initial, isNew, onClose, notify }: { initial: CpPlan; isNew:
                 </div>
               )}
               <div className="mt-4 grid gap-4 sm:grid-cols-3">
-                <Field label="School tokens / month" hint="0 = no limit"><input type="number" min={0} value={p.ai_monthly_tokens} onChange={(e) => setP({ ...p, ai_monthly_tokens: Number(e.target.value) || 0 })} className={inp} /></Field>
-                <Field label="Per person / month" hint="0 = no limit"><input type="number" min={0} value={p.ai_user_monthly_tokens} onChange={(e) => setP({ ...p, ai_user_monthly_tokens: Number(e.target.value) || 0 })} className={inp} /></Field>
+                <Field label="School tokens / month" hint="-1 = no limit"><input type="number" min={-1} value={p.ai_monthly_tokens} onChange={(e) => setP({ ...p, ai_monthly_tokens: Number(e.target.value) || 0 })} className={inp} /></Field>
+                <Field label="Per person / month" hint="-1 = no limit"><input type="number" min={-1} value={p.ai_user_monthly_tokens} onChange={(e) => setP({ ...p, ai_user_monthly_tokens: Number(e.target.value) || 0 })} className={inp} /></Field>
                 <Field label="Assistant free chats" hint="0 = no trial wall"><input type="number" min={0} max={100} value={p.ai_trial_chats} onChange={(e) => setP({ ...p, ai_trial_chats: Number(e.target.value) || 0 })} className={inp} /></Field>
               </div>
             </>

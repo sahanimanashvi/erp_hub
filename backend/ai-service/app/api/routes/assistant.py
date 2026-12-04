@@ -24,11 +24,13 @@ the money it exists to save.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
+from skolar_common.ratelimit import RateLimiter
 from skolar_common.rbac import Principal, Role
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ai_context, portal_agent, provider_assistant, school_policy, trial
+from app.api import ratelimit
 from app.api.deps import (
     active_school_id,
     current_principal,
@@ -88,7 +90,8 @@ def _identity(request: Request, principal: Principal) -> trial.Identity:
     )
 
 
-@router.post("/assistant/ask", response_model=AssistantAnswer)
+@router.post("/assistant/ask", response_model=AssistantAnswer,
+             dependencies=[Depends(ratelimit.assistant)])
 async def ask(
     body: AssistantAsk,
     request: Request,
@@ -301,7 +304,19 @@ async def ai_policy(
     }
 
 
-@router.post("/assistant/lead", response_model=LeadAck)
+# Any signed-in caller can leave a lead (see lead()), so nothing stopped a loop
+# from filling the sales list with junk. Counted by address, not by user: on
+# the demo every visitor shares one seeded account. Ten an hour is more than a
+# paywall ever produces from one place.
+_lead_limit = RateLimiter(
+    times=10,
+    seconds=3600,
+    scope="ai_lead",
+    message="You've sent this several times already. We'll be in touch; try again later if you need to.",
+)
+
+
+@router.post("/assistant/lead", response_model=LeadAck, dependencies=[Depends(_lead_limit)])
 async def lead(
     body: UpgradeLeadIn,
     request: Request,

@@ -91,8 +91,14 @@ class TrialState:
 def identity_of(request: Request, principal: Principal, *, secret: str, algorithm: str) -> Identity:
     """The person behind this request, from the verified identity token if present.
 
-    Namespaced (``g:`` / ``u:``) so a portal user id can never collide with an
-    identity-token subject, and so a row's provenance is readable in the table.
+    Namespaced (``v:`` / ``u:``) so a demo visitor can never collide with a
+    user id, and so a row's provenance is readable in the table.
+
+    One person, one key. A user is ``u:<user id>`` whether the id comes from an
+    ``access`` token in the header or from the portal sign-in itself. The header
+    used to give ``g:<sub>`` instead, a second bucket for the same user: sending
+    one's own token in the header, or leaving it off, gave every user two trials
+    (migration 0009 folds the old ``g:`` rows into ``u:``).
     """
     raw = (request.headers.get(IDENTITY_HEADER) or "").strip()
     if raw:
@@ -112,9 +118,10 @@ def identity_of(request: Request, principal: Principal, *, secret: str, algorith
             #   "identity" — minted at the demo door for a named visitor. Grants
             #                nothing; it exists only to be counted.
             #   "access"   — a real sign-in (the app's Google gate). The person
-            #                is already authenticated; we meter the same subject.
+            #                is already authenticated; we meter the same subject,
+            #                under the same key as a portal sign-in (see above).
             if kind in ("identity", "access") and sub:
-                prefix = "v" if kind == "identity" else "g"
+                prefix = "v" if kind == "identity" else "u"
                 return Identity(key=f"{prefix}:{sub}", email=claims.get("email"),
                                 verified=True)
     return Identity(key=f"u:{principal.user_id}", verified=False)

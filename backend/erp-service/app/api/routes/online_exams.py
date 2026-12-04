@@ -26,6 +26,7 @@ from sqlalchemy import false as sa_false
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, current_principal, get_tenant_db, require
+from app.api.routes.exam_papers import family_section_ids
 from app.api.serialize import orm_to_dict as _ser
 from app.models import ExamAttempt, ExamQuestion, OnlineExam, Student, TeachingAssignment, TimetableSlot
 from app.repositories import (
@@ -106,9 +107,20 @@ async def _exam_in_scope(exam_id: str, principal: Principal, db: AsyncSession) -
 
 
 async def _scoped(stmt, principal: Principal, db: AsyncSession):
-    """Narrow a staff listing to the caller's own sections (a no-op for the office)."""
+    """Narrow a listing to what the caller may see.
+
+    Staff: a teacher's own sections (a no-op for the office). Everyone else
+    used to get the whole school's list, drafts included, because students and
+    parents hold LMS_READ: now no drafts for anyone without SUBMISSION_READ,
+    and a student or parent (no ERP_READ) sees only their own or their
+    children's sections, as on /online-exams/mine.
+    """
     if not principal.has(Permission.SUBMISSION_READ):
-        return stmt
+        stmt = stmt.where(OnlineExam.status != "draft")
+        if principal.has(Permission.ERP_READ):
+            return stmt
+        family = await family_section_ids(db, principal)
+        return stmt.where(OnlineExam.section_id.in_(family) if family else sa_false())
     mine = await my_section_ids(principal, db)
     if mine is None:
         return stmt

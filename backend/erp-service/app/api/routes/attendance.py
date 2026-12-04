@@ -223,6 +223,21 @@ _view = require(Permission.STUDENT_READ)
 _edit = require(Permission.GRADE_WRITE)
 
 
+def _assert_may_touch_staff(principal: Principal) -> None:
+    """Staff rows are the staff register, and payroll reads it: hr._lop_days
+    counts every ``absent`` day as loss of pay.
+
+    Both write routes sit behind GRADE_WRITE, which every teacher holds, and the
+    scope checks only ever looked at student rows, so a teacher could mark a
+    colleague absent (or clear their days) and dock their salary. Marking staff
+    is staff management, so it needs STAFF_WRITE as well: the principal, or an
+    office login granted the Employee module. Only the principal portal's
+    Employee Attendance, Late/Early and Correction screens mark staff.
+    """
+    if not principal.has(Permission.STAFF_WRITE):
+        raise ForbiddenError("Only the office can mark or clear staff attendance.")
+
+
 async def _assert_people_exist(db: AsyncSession, records) -> dict[str, object]:
     """Every ``person_id`` in the batch is a real person of the stated type.
 
@@ -310,6 +325,8 @@ async def mark_bulk(
     school_id = active_school_id(principal)
     if not body.records:
         return MessageOut(message="No records")
+    if any(str(r.person_type) == "staff" for r in body.records):
+        _assert_may_touch_staff(principal)
 
     # Attendance is a record of what happened, so a day that has not happened
     # yet cannot be marked. The date pickers cap at today too; this is the
@@ -342,7 +359,7 @@ async def mark_bulk(
             raise ForbiddenError("You don't teach that class.")
     # The daily register is the class teacher's (Teacher TEST 2 BUG-003): each
     # student's section, as filed or else their own, must be one the caller is
-    # class teacher of. Staff rows carry no section and are left to the permission.
+    # class teacher of. Staff rows carry no section; STAFF_WRITE (checked above) gates them.
     filed = {
         str(r.section_id if r.section_id is not None else roll.get(str(r.person_id)) or "")
         for r in body.records if str(r.person_type) == "student"
@@ -405,7 +422,13 @@ async def _assert_may_clear(db: AsyncSession, principal: Principal, rows) -> Non
     clear any class's register, one record by id or a whole day at a time.
     The principal and office staff are not narrowed, as for marking. A record
     filed without a section counts against the pupil's own section.
+
+    Staff rows are held to marking's staff rule too (``_assert_may_touch_staff``):
+    this used to return early for them, so any teacher could clear a
+    colleague's day, one record or the whole staff register.
     """
+    if any(str(r.person_type) == "staff" for r in rows):
+        _assert_may_touch_staff(principal)
     students = [r for r in rows if str(r.person_type) == "student"]
     if not students:
         return
@@ -469,6 +492,9 @@ async def delete_day(
     Scoped by RLS to the caller's own school; ``date`` is required so an
     unqualified call can never empty the table.
     """
+    if person_type == "staff":
+        # Refused before the read, so an empty staff day answers the same.
+        _assert_may_touch_staff(principal)
     stmt = select(AttendanceRecord).where(
         AttendanceRecord.date == date,
         AttendanceRecord.person_type == person_type,

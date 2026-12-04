@@ -358,7 +358,7 @@ export default function NotesPage() {
               <input type="checkbox" className="mt-0.5 h-4 w-4 accent-brand-600" checked={share} onChange={(e) => setShare(e.target.checked)} />
               <span className="text-sm">
                 <span className="font-semibold text-ink-800">Share with students</span>
-                <span className="block text-slate-500">It appears on the class&apos;s Study Material page and their parents&apos;. Off keeps it for you and the AI only.</span>
+                <span className="block text-slate-500">It appears on the class&apos;s Study Material page and their parents&apos;. Off keeps it for you only: the class, their parents and the AI tutor don&apos;t see it.</span>
               </span>
             </label>
           </div>

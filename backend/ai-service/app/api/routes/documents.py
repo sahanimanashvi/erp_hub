@@ -30,7 +30,11 @@ from app.settings import get_settings
 router = APIRouter(prefix="/api/ai", tags=["knowledge"])
 
 _manage = require(Permission.AI_MANAGE)
-_read = require(Permission.AI_TUTOR)
+# Listing the corpus is staff-only. It was AI_TUTOR, so a student or parent
+# could read the title of every indexed document, a teacher's notes kept back
+# from the class included. The tutor reads the corpus for them; nothing in the
+# family portals lists it.
+_read = _manage
 _settings = get_settings()
 
 

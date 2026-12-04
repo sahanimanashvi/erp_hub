@@ -22,6 +22,10 @@ def _login(uid: str, **over) -> dict:
             "is_active": True, "is_superadmin": False, **over}
 
 
+async def _no_other_school() -> int:
+    return 0
+
+
 async def _setup(schools, memberships, *, role="teacher", school_status="active"):
     school = await schools.create(name="Green Valley", slug="gv", status=school_status)
     principal_id, teacher_id = str(uuid.uuid4()), str(uuid.uuid4())
@@ -34,10 +38,14 @@ async def _open(
     memberships, schools, school, actor, target, *,
     actor_role=Role.PRINCIPAL, login=None, school_id=None,
 ):
+    # A login this school issued and no other school uses (the "Log in as"
+    # ownership rule; test_security_login_as_ownership.py covers the others).
     return await ContextService(memberships, get_settings()).impersonate(
         actor_user_id=actor, actor_role=actor_role, actor_email="principal@school.edu",
         school_id=str(school_id or school.id), target_user_id=target,
-        target_user=_login(target) if login is None else login, schools=schools,
+        target_user=(_login(target, managed_by_school_id=str(school.id))
+                     if login is None else login),
+        schools=schools, other_schools=_no_other_school,
     )
 
 
@@ -200,6 +208,7 @@ async def test_from_the_students_list_only_a_student_login_opens(schools, member
 async def _open_as(memberships, schools, school, actor, target, roles):
     return await ContextService(memberships, get_settings()).impersonate(
         actor_user_id=actor, actor_role=Role.PRINCIPAL, actor_email="principal@school.edu",
-        school_id=str(school.id), target_user_id=target, target_user=_login(target),
-        schools=schools, allowed_roles=roles,
+        school_id=str(school.id), target_user_id=target,
+        target_user=_login(target, managed_by_school_id=str(school.id)),
+        schools=schools, allowed_roles=roles, other_schools=_no_other_school,
     )

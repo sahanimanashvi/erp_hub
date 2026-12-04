@@ -31,6 +31,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ai_context, lesson, media, school_policy
+from app.api import ratelimit
 from app.api.deps import active_school_id, get_governor, get_provider, get_tenant_db, require
 from app.board import image_data_url
 from app.governor import Governor
@@ -246,7 +247,7 @@ async def _save(db: AsyncSession, p: Principal, body: LessonIn, le: _Lesson,
     return str(conv.id)
 
 
-@router.post("/lesson")
+@router.post("/lesson", dependencies=[Depends(ratelimit.tutor)])
 async def teach(
     body: LessonIn,
     p: Principal = Depends(_tutor),
@@ -275,7 +276,7 @@ async def teach(
     return {"conversation_id": conversation_id, **_heading(le), **script}
 
 
-@router.post("/lesson/stream")
+@router.post("/lesson/stream", dependencies=[Depends(ratelimit.tutor)])
 async def teach_live(
     body: LessonIn,
     p: Principal = Depends(_tutor),
@@ -373,7 +374,7 @@ async def teach_live(
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-@router.post("/speech")
+@router.post("/speech", dependencies=[Depends(ratelimit.speech)])
 async def speak(
     body: SpeechIn,
     p: Principal = Depends(_tutor),
@@ -393,7 +394,7 @@ async def speak(
                     headers={"Cache-Control": "private, max-age=86400"})
 
 
-@router.post("/picture")
+@router.post("/picture", dependencies=[Depends(ratelimit.picture)])
 async def draw_picture(
     body: PictureIn,
     p: Principal = Depends(_tutor),

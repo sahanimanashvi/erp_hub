@@ -74,7 +74,7 @@ def get_auth_service(
     refresh_repo = RefreshTokenRepository(session)
     return AuthService(
         users=user_repo,
-        tokens=TokenService(settings, refresh_repo, user_repo),
+        tokens=TokenService(settings, refresh_repo, user_repo, redis=redis),
         otp=OtpService(redis),
         oauth=OAuthService(settings),
         require_admin_2fa=settings.admin_require_2fa,

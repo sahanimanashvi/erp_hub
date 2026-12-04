@@ -28,6 +28,7 @@ import { Card, EmptyState, ErrorState, Spinner } from "@staff/components/ui";
 import { ConfirmModal, Toast, useToast } from "@staff/components/actions";
 import { useMyClasses } from "@staff/lib/my-classes";
 import { MaterialClassModal } from "@staff/components/MaterialClassModal";
+import { inlineType } from "@/lib/safe-file";
 import { ACCEPT_ATTR, rejectUpload } from "@staff/lib/uploads";
 import { bulkMessage, deleteEach } from "@staff/lib/bulk";
 import { MaterialPlaceSelects, useMaterialPlaceFilters } from "@staff/lib/material-filters";
@@ -106,11 +107,18 @@ function blobUrlFrom(base64: string, mime: string): string {
  *
  *  Anything not on this list is offered as a download rather than rendered:
  *  a .docx in an iframe is a download prompt or a page of mojibake, and both
- *  read as the viewer being broken. */
+ *  read as the viewer being broken.
+ *
+ *  The frame and the <img> get a blob only of a type inlineType allows. A blob:
+ *  URL is this portal's origin, and this used to frame any type that merely
+ *  contained "pdf", or any file named .PDF, as it came — so an upload typed
+ *  text/html ran its script in the viewer's session (lib/safe-file.ts). Text
+ *  is shown as text, inside <pre>, and never parsed. */
 function previewKind(mime: string, ext: string): "pdf" | "image" | "text" | "none" {
   const t = (mime || "").toLowerCase();
-  if (t.includes("pdf") || ext === "PDF") return "pdf";
-  if (t.startsWith("image/")) return "image";
+  const inline = inlineType(mime);
+  if (inline === "application/pdf") return "pdf";
+  if (inline) return "image";
   if (t.startsWith("text/") || ["TXT", "CSV", "MD", "JSON", "LOG"].includes(ext)) return "text";
   return "none";
 }
@@ -463,7 +471,8 @@ export default function ResourcesPage() {
         setBlobUrl(null);
         setPreview({ m, kind, url: null, text: null, fileName });
       } else {
-        const url = blobUrlFrom(f.file_data, f.file_type);
+        // previewKind said pdf or image, so inlineType has a type to give.
+        const url = blobUrlFrom(f.file_data, inlineType(f.file_type) ?? "application/octet-stream");
         setBlobUrl(url);
         setPreview({ m, kind, url, text: null, fileName });
       }

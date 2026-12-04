@@ -5,7 +5,8 @@ payroll. Filing one of these does NOT mark the register — attendance stays the
 teacher's act, and a request nobody has read should not quietly change a record.
 
 A guardian sees and files only for their own children (ownership verified from
-the token). Staff see the whole school's and decide them.
+the token). The office sees the whole school's and decides them; a teacher sees
+and decides only those of the pupils they teach.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from skolar_common import system_sms
 from skolar_common.exceptions import AppError, ForbiddenError, NotFoundError
 from skolar_common.notify import guardians_of_student, notify_users
 from skolar_common.rbac import Permission, Principal
+from skolar_common.teacher_scope import assert_student_in_scope, my_section_ids
+from sqlalchemy import false as sa_false
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -216,11 +219,16 @@ async def apply(
 @router.get("", response_model=list[StudentLeaveOut])
 async def list_requests(
     status_filter: str | None = Query(None, alias="status"),
-    _: Principal = Depends(_staff),
+    principal: Principal = Depends(_staff),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[StudentLeaveOut]:
-    """The whole school's requests, for the office to work through."""
+    """The whole school's requests, for the office to work through; a teacher's
+    own pupils' only (a leave reason is often a family's medical news)."""
     stmt = select(StudentLeaveRequest)
+    mine = await my_section_ids(principal, db)
+    if mine is not None:
+        pupils = select(Student.id).where(Student.section_id.in_(mine))
+        stmt = stmt.where(StudentLeaveRequest.student_id.in_(pupils) if mine else sa_false())
     if status_filter:
         stmt = stmt.where(StudentLeaveRequest.status == status_filter)
     rows = list((await db.execute(
@@ -248,6 +256,9 @@ async def decide(
     )).scalar_one_or_none()
     if row is None:
         raise NotFoundError("Request not found")
+    # Any teacher could approve or reject any child's leave; now only for a
+    # pupil they teach. The principal and office are not narrowed.
+    await assert_student_in_scope(row.student_id, principal, db)
     row.status = body.status
     row.decided_by = uuid.UUID(str(principal.user_id)) if principal.user_id else None
     row.decided_at = datetime.now(timezone.utc)

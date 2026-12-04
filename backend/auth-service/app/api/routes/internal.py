@@ -7,9 +7,11 @@ gateway must not route public traffic to /internal/* (it only proxies /api/*).
 from __future__ import annotations
 
 import hmac
+import logging
 
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, EmailStr, model_validator
+from skolar_common.auth import end_sessions
 from skolar_common.exceptions import (
     ConflictError,
     ForbiddenError,
@@ -19,13 +21,22 @@ from skolar_common.exceptions import (
 )
 from skolar_common.security import hash_password
 
-from app.api.deps import get_session, get_session_factory
-from app.login_owner import assert_may_change, parse_school
-from app.repositories import UserRepository
+from app.api.deps import get_redis, get_session, get_session_factory
+from app.login_owner import (
+    FAMILY_ROLES,
+    NOT_FAMILY,
+    NOT_FAMILY_RESET,
+    OTHER_ROLE,
+    assert_may_change,
+    assert_roles_within,
+    parse_school,
+)
+from app.repositories import RefreshTokenRepository, UserRepository
 from app.services.email import send_temp_password_email
 from app.settings import AuthSettings, get_settings
 
 router = APIRouter(prefix="/internal", tags=["internal"])
+log = logging.getLogger(__name__)
 
 
 async def verify_internal(
@@ -78,6 +89,10 @@ class InternalUserCreate(BaseModel):
     # The school issuing this login. It becomes the only school that may later
     # reset or remove it (app/login_owner.py). None for a platform-issued login.
     school_id: str | None = None
+    # A pupil's or a family's login (erp Student / Parent Logins). An existing
+    # login is then handed back only if it holds nothing but student and parent
+    # roles: the caller links it to a pupil and may reset it later.
+    family_only: bool = False
 
 
 @router.post("/users", dependencies=[Depends(verify_internal)])
@@ -86,12 +101,19 @@ async def create_user(body: InternalUserCreate, session=Depends(get_session)) ->
 
     Returns the user id; if the email already exists, returns it with existed=True
     and changes nothing about it — the password is NOT reset and the login does
-    not become the caller's to manage.
+    not become the caller's to manage. With ``family_only``, an existing login
+    that holds a staff or principal role anywhere, or a platform admin's, is
+    refused (409) instead.
     """
     school = parse_school(body.school_id)
     repo = UserRepository(session)
     existing = await repo.get_by_email(body.email)
     if existing is not None:
+        if body.family_only:
+            await assert_roles_within(
+                get_session_factory(), existing, FAMILY_ROLES,
+                error=ConflictError, message=NOT_FAMILY,
+            )
         return {"id": str(existing.id), "email": existing.email, "existed": True}
     user = await repo.create(
         email=body.email,
@@ -119,6 +141,9 @@ class InternalSetPassword(BaseModel):
     # route). One of the two is required; see app/login_owner.py.
     school_id: str | None = None
     platform: bool = False
+    # Reset from Student / Parent Logins: refused for a login that holds any
+    # role but student and parent, in any school (app/login_owner.py).
+    family_only: bool = False
 
     @model_validator(mode="after")
     def _one_target(self) -> InternalSetPassword:
@@ -153,7 +178,20 @@ async def set_password(
         get_session_factory(), user,
         school_id=parse_school(body.school_id), platform=body.platform,
     )
+    if body.family_only:
+        await assert_roles_within(
+            get_session_factory(), user, FAMILY_ROLES,
+            error=ForbiddenError, message=NOT_FAMILY_RESET,
+        )
     await repo.set_password(user, hash_password(body.password))
+    # A reset signs the login out everywhere, as a change of one's own password
+    # does (TokenService.end_all_sessions): whoever was signed in with the old
+    # password, or holds a token taken from it, is out now, not at its expiry.
+    await RefreshTokenRepository(session).revoke_all_for_user(user.id)
+    try:
+        await end_sessions(get_redis(), user.id)
+    except Exception:  # noqa: BLE001 — best effort, like the rate limiters
+        log.warning("set_password: could not mark the sessions ended for %s", user.id)
     emailed = False
     if body.email_credentials:
         emailed = await send_temp_password_email(
@@ -173,6 +211,9 @@ class InternalChangeEmail(BaseModel):
     # On whose behalf; see InternalSetPassword and app/login_owner.py.
     school_id: str | None = None
     platform: bool = False
+    # The roles the login may hold, in any school, for this caller to move it
+    # (erp: an employee's, unless the principal asks). None: no limit.
+    allowed_roles: list[str] | None = None
 
 
 @router.post("/users/change-email", dependencies=[Depends(verify_internal)])
@@ -196,6 +237,15 @@ async def change_email(body: InternalChangeEmail, session=Depends(get_session)) 
         get_session_factory(), user,
         school_id=parse_school(body.school_id), platform=body.platform,
     )
+    if body.allowed_roles is not None:
+        # Moving a login's address hands it to whoever reads the new one
+        # ("Forgot password"): HR editing the principal's staff record moved
+        # the principal's login. A caller that names the roles it may move
+        # gets nothing that holds another, in any school.
+        await assert_roles_within(
+            get_session_factory(), user, body.allowed_roles,
+            error=ForbiddenError, message=OTHER_ROLE,
+        )
     current = str(body.current_email).strip().lower()
     new = str(body.new_email).strip().lower()
     if (user.email or "").lower() != current:

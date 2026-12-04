@@ -56,6 +56,13 @@ def no_card(monkeypatch):
 
     monkeypatch.setattr(student_ratings, "rating_card", card)
 
+    # T1 teaches S1; the scope check itself is pinned in
+    # test_security_teacher_scope_writes.py.
+    async def teaches(student_id, principal, db, **kw):
+        return None
+
+    monkeypatch.setattr(student_ratings, "assert_student_in_scope", teaches)
+
 
 def _mine(category, rating):
     return SimpleNamespace(category=category, term="Term 1", rating=rating, remark=None,

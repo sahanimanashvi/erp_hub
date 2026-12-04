@@ -10,6 +10,26 @@
  */
 export type Href = (path: string) => string;
 
+/**
+ * The proxy prefixes a preview can really be served under: none (the school's
+ * own address), the editor's canvas, and the read-only preview.
+ */
+const PREVIEW_BASES: readonly string[] = ["", "/site-canvas", "/site-preview"];
+
+/**
+ * `?base=` as a prefix links may be built on, or "" when it is anything else.
+ *
+ * It comes from the query string, so anyone can write it into a link, and it
+ * ends up inside every rewritten `href` of a written page (CustomPage's
+ * `reproxy`) and in the templates' nav. Free text there was markup injection on
+ * the school's own address, which is also its portal's origin:
+ * `?base="><script>…` ran with the principal's session. Only the three values
+ * the portal itself sends are honoured.
+ */
+export function previewBase(raw: unknown): string {
+  return typeof raw === "string" && PREVIEW_BASES.includes(raw) ? raw : "";
+}
+
 /** The published site: a page's path is its address. */
 export const sitePath: Href = (path) => (path ? `/${path}` : "/");
 

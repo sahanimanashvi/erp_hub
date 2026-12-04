@@ -26,7 +26,7 @@ import logging
 import secrets
 import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from skolar_common.exceptions import AppError, ConflictError, NotFoundError
 from skolar_common.rbac import Permission, Principal
@@ -35,13 +35,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, get_tenant_db, require
 from app.models import Guardian, Section, SchoolClass, Student, StudentGuardian
-from app.school_logins import create_login, made_up_address, reset_password
+from app.school_logins import assert_family_login, create_login, made_up_address, reset_password
 
 log = logging.getLogger("skolar.parent_logins")
 
 router = APIRouter(prefix="/api/erp/parent-logins", tags=["parent-logins"])
 
-_read = require(Permission.ERP_READ)
 _manage = require(Permission.ERP_MANAGE)
 
 
@@ -115,12 +114,17 @@ async def _membership_active(db: AsyncSession, school_id: str, user_id) -> bool:
 async def list_parent_logins(
     class_id: str | None = None,
     phone: str | None = None,
-    limit: int = 200,
-    principal: Principal = Depends(_read),
+    limit: int = Query(default=200, ge=1, le=500),
+    principal: Principal = Depends(_manage),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[ParentLoginRow]:
     """One row per student, saying whether their family can sign in and whether
-    that login is still enabled."""
+    that login is still enabled.
+
+    The Parent App Logins management screen, so it needs what managing them
+    needs (ERP_MANAGE). It asked only ERP_READ, which every teacher holds, with
+    no class scope and no cap on ``limit``: any teacher could list every
+    family's guardian name, phone and sign-in username in one call."""
     school_id = active_school_id(principal)
     stmt = (
         select(Student, Section, SchoolClass)
@@ -219,6 +223,11 @@ async def create_parent_login(
         full_name=_full(guardian.first_name, guardian.last_name) or "Parent",
         school_id=str(school_id), made_up=made_up,
     )
+    if created.get("existed"):
+        # An existing login is linked only if it is a family's: a staff
+        # member's or the principal's email typed here used to tie THEIR login
+        # to this family, and Reset then set its password (app/school_logins.py).
+        await assert_family_login(db, created["id"], school_id)
     email = created["email"]
     user_id = created["id"]
     guardian.user_id = uuid.UUID(user_id)

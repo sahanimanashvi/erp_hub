@@ -36,15 +36,16 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
+from skolar_common.audit import record_audit
 from skolar_common.exceptions import ValidationError
 from skolar_common import channels, whatsapp
 from skolar_common.notify import members_of_school, notify_users, recipients_of_section
 from skolar_common.pagination import Page, PaginationParams
-from skolar_common.rbac import Permission, Principal
+from skolar_common.rbac import Permission, Principal, Role
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import active_school_id, get_tenant_db, require
+from app.api.deps import active_school_id, get_tenant_db, require, require_roles
 from app.api.serialize import orm_to_dict as _ser
 from app.models import OutboundMessage
 from app.schemas import OutboundMessageOut, OutboundSend
@@ -53,8 +54,32 @@ log = logging.getLogger("skolar.outbound")
 
 router = APIRouter(prefix="/api/comm/outbound", tags=["outbound"])
 
-_send = require(Permission.COMM_ANNOUNCE)
+# Sending is the principal's (and the platform admin's). It was COMM_ANNOUNCE,
+# which every teacher holds, so any teacher could SMS, WhatsApp or e-mail the
+# whole school, or every admission enquiry, from a console: the school's own
+# gateway account paid for it and nothing recorded who sent it beyond this log.
+# The screens that post here are all the principal's: the Communication pages
+# (never opened to an employee: no office module covers them) and the enquiry
+# list's "Message" (Admissions). An employee with the Admissions office grant
+# gets no COMM_ANNOUNCE from it (skolar_common.module_access), so only a teacher
+# holding that grant could use it before; now it is the principal's too.
+_send = require_roles(Role.PRINCIPAL, Role.SUPERADMIN)
 _read = require(Permission.COMM_READ)
+
+
+async def _audit_send(db: AsyncSession, row: OutboundMessage, principal: Principal) -> None:
+    """One audit entry per send, beside the send log: who sent what to how many.
+
+    The send log is this module's own table and its rows can be read by every
+    member of the school; the audit trail is where the school looks for who did
+    what. Never raises (skolar_common.audit)."""
+    await record_audit(
+        db, school_id=row.school_id, actor_user_id=principal.user_id,
+        action="outbound.send", entity_type="outbound_message", entity_id=row.id,
+        summary=(f"{row.channel} to {row.audience_label or row.audience_type}: "
+                 f"{row.recipient_count} recipient(s), {row.delivered_count} delivered "
+                 f"({row.provider_status})"),
+    )
 
 # Same reasoning as the notice board's: a school's "employees" hold several
 # membership roles and none of them is the literal string "staff", so targeting
@@ -425,7 +450,9 @@ async def send_message(
     # reading the row afterwards would fire a lazy load with no greenlet.
     await db.flush()
     await db.refresh(row)
-    return OutboundMessageOut.model_validate(_ser(row))
+    out = OutboundMessageOut.model_validate(_ser(row))
+    await _audit_send(db, row, principal)
+    return out
 
 
 def school_tz() -> ZoneInfo:
@@ -646,4 +673,6 @@ async def send_to_prospects(
     db.add(row)
     await db.flush()
     await db.refresh(row)
-    return OutboundMessageOut.model_validate(_ser(row))
+    out = OutboundMessageOut.model_validate(_ser(row))
+    await _audit_send(db, row, principal)
+    return out

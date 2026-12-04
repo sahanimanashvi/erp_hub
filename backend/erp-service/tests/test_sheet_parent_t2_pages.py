@@ -154,11 +154,16 @@ def test_sheet_parent_bug_028_numeric_marks_without_a_grade_string_count():
     assert out["items"][0]["percent"] == 80.0
 
 
-def test_sheet_parent_bug_028_an_ai_mark_shows_but_is_not_averaged():
+def test_sheet_parent_bug_028_an_ai_mark_waits_for_the_teacher():
+    # The AI's mark is a suggestion until a teacher approves it (approving is
+    # what writes `grade`), so the parent's list leaves it out until then.
     out = assignment_grades([_hw(ai_status="graded", ai_marks=6, ai_max_marks=10)], [_course()])
-    ai = next(x for x in out["items"] if x["source"] == "homework")
-    assert ai["provisional"] and ai["grade"] == "6/10"
-    assert out["summary"] == {"graded": 2, "scored": 1, "average_percent": 75.0}
+    assert [x["source"] for x in out["items"]] == ["course"]
+    assert out["summary"] == {"graded": 1, "scored": 1, "average_percent": 75.0}
+    approved = assignment_grades(
+        [_hw(grade="6/10", ai_status="graded", ai_marks=6, ai_max_marks=10)], [_course()])
+    hw = next(x for x in approved["items"] if x["source"] == "homework")
+    assert hw["grade"] == "6/10" and not hw["provisional"]
 
 
 def test_sheet_parent_bug_028_unmarked_work_is_left_out_and_newest_comes_first():

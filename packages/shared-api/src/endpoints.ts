@@ -1721,10 +1721,11 @@ export const api = {
   /** Mark a hand-in reviewed, with an optional grade and feedback. */
   reviewHomeworkSubmission: (submissionId: string, body: { grade?: string; feedback?: string }) =>
     apiFetch<HomeworkSubmission>(`/api/erp/homework/submissions/${submissionId}/review`, { method: "POST", body: JSON.stringify(body) }),
-  /** Check the whole assignment: read and mark every hand-in, then report the
-   *  result to each student, their guardians and the principal. Answers with
-   *  how many were queued — the marks land on the submissions afterwards, so
-   *  poll `homeworkSubmissions` for them. */
+  /** Check the whole assignment: the AI reads and marks every hand-in as a
+   *  suggestion for the teacher, and the principal gets one line on the class.
+   *  Students and guardians hear of a mark when the teacher approves it. Answers
+   *  with how many were queued — the marks land on the submissions afterwards,
+   *  so poll `homeworkSubmissions` for them. */
   aiCheckHomework: (taskId: string) =>
     apiFetch<{ queued: number; task_id: string }>(`/api/erp/homework/${taskId}/ai-check`, { method: "POST" }),
   /** Put a hand-in back in front of the AI marker — for a run that failed, one
@@ -2855,8 +2856,9 @@ export const api = {
         (f.student_id ? `&student_id=${f.student_id}` : "") + (f.status ? `&status_filter=${f.status}` : ""),
     ),
   // Cancel a recorded receipt: marks it reverted and takes the amount back off the invoice.
-  revertPayment: (paymentId: string) =>
-    apiFetch<Receipt>(`/api/payments/payments/${paymentId}/revert`, { method: "POST" }),
+  // The reason (3-500 characters) is required and goes into the audit trail.
+  revertPayment: (paymentId: string, reason: string) =>
+    apiFetch<Receipt>(`/api/payments/payments/${paymentId}/revert`, { method: "POST", body: JSON.stringify({ reason }) }),
   // Send a fee reminder (notification) to each invoice's student + guardians.
   sendFeeReminders: (invoiceIds: string[]) =>
     apiFetch<{ reminders_sent: number }>("/api/payments/reminders", { method: "POST", body: JSON.stringify({ invoice_ids: invoiceIds }) }),

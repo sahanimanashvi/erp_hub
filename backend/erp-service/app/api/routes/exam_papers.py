@@ -20,8 +20,9 @@ from fastapi import APIRouter, Depends, status
 from skolar_common.audit import record_audit
 from skolar_common.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
 from skolar_common.rbac import Permission, Principal
-from skolar_common.teacher_scope import is_teacher, my_staff_id
+from skolar_common.teacher_scope import assert_section_in_scope, is_teacher, my_section_ids, my_staff_id
 from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy import false as sa_false
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, current_principal, get_tenant_db, require
@@ -105,11 +106,84 @@ async def marking_sections(db: AsyncSession, principal: Principal, subject_id) -
     ), {"s": staff_id, "sub": str(subject_id) if subject_id else None})
     return {str(r[0]) for r in rows if r[0] is not None}
 
+
+async def assert_class_in_scope(db: AsyncSession, class_id, principal: Principal) -> None:
+    """A class-wide exam needs the caller to teach at least one of its sections.
+
+    The section-level check does not cover this shape: an exam scoped to a
+    class-year carries ``class_id`` and no ``section_id``, so it would sail past
+    a section check while covering every section of a class. (Moved here from
+    exams.py so the datesheet routes below can hold to it too.)
+    """
+    if class_id is None:
+        return
+    mine = await my_section_ids(principal, db)
+    if mine is None:
+        return
+    sections = {
+        str(s) for s in (await db.execute(
+            select(Section.id).where(Section.class_id == class_id)
+        )).scalars()
+    }
+    if not sections & mine:
+        raise ForbiddenError("You don't teach that class.")
+
+
+async def assert_exam_in_scope(db: AsyncSession, exam: Exam, principal: Principal) -> None:
+    """The rule ``delete_exam`` and ``publish_schedule`` apply: a teacher touches
+    only the exams of sections they teach (for a class-year exam, a class they
+    teach a section of). The principal and office are not narrowed."""
+    await assert_section_in_scope(exam.section_id, principal, db)
+    await assert_class_in_scope(db, exam.class_id if exam.section_id is None else None, principal)
+
+
+async def family_section_ids(db: AsyncSession, principal: Principal) -> set[str]:
+    """The sections a student or parent belongs to: a student's own, and a
+    parent's children's. Empty for a login that is neither."""
+    if principal.user_id is None:
+        return set()
+    rows = await db.execute(text(
+        "SELECT section_id FROM students WHERE user_id = :u AND section_id IS NOT NULL "
+        "UNION SELECT st.section_id FROM students st "
+        "JOIN student_guardians sg ON sg.student_id = st.id "
+        "JOIN guardians g ON g.id = sg.guardian_id "
+        "WHERE g.user_id = :u AND st.section_id IS NOT NULL"
+    ), {"u": str(principal.user_id)})
+    return {str(r[0]) for r in rows if r[0] is not None}
+
+
+async def family_exam_filter(db: AsyncSession, principal: Principal):
+    """The WHERE clause that limits exams to what a student or parent may see,
+    or None for school staff (anyone holding ERP_READ).
+
+    Students and parents hold LMS_READ, which is all the exam lists asked for,
+    so a family could list every exam in the school, drafts included, and with
+    the ids open every datesheet and admit card. A family sees the exams of its
+    own sections (and the class-year exams those sections sit), enabled, and
+    only once the schedule is published: the rule ``/exams/mine`` already used.
+    """
+    if principal.has(Permission.ERP_READ):
+        return None
+    mine = [uuid.UUID(s) for s in await family_section_ids(db, principal)]
+    if not mine:
+        return sa_false()
+    classes = select(Section.class_id).where(Section.id.in_(mine))
+    return and_(
+        or_(Exam.section_id.in_(mine), and_(Exam.section_id.is_(None), Exam.class_id.in_(classes))),
+        Exam.is_enabled.is_(True),
+        or_(Exam.schedule_published_at.is_not(None), Exam.result_status == "published"),
+    )
+
+
 _view = require(Permission.LMS_READ)
 _edit = require(Permission.LMS_MANAGE)
 # Marks are staff-only until published — students and parents hold LMS_READ.
 _marks = require(Permission.SUBMISSION_READ)
 _grade = require(Permission.GRADE_WRITE)
+# Admit cards print every candidate's name, photo, father's name, roll and
+# admission number, so they are for school staff (the office prints them).
+# Families fetch their own card from /hall-ticket/mine.
+_staff_students = require(Permission.STUDENT_READ)
 
 # Used when a school hasn't defined a scheme of its own. Ordered high → low, which
 # is the order `_grade_for` relies on.
@@ -566,9 +640,15 @@ async def _highest_marks(db: AsyncSession, paper_ids: list) -> dict:
 @router.get("/{exam_id}/papers", response_model=list[ExamPaperOut])
 async def list_papers(
     exam_id: str,
-    _: Principal = Depends(_view),
+    principal: Principal = Depends(_view),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[ExamPaperOut]:
+    # A family reads the datesheet of its own published exams only.
+    family = await family_exam_filter(db, principal)
+    if family is not None and not await db.scalar(
+        select(func.count()).select_from(Exam).where(Exam.id == uuid.UUID(exam_id), family)
+    ):
+        raise NotFoundError("Exam not found")
     return [ExamPaperOut.model_validate(_ser(p)) for p in await _papers(db, uuid.UUID(exam_id))]
 
 
@@ -610,6 +690,10 @@ async def save_papers(
     marked on it; one with marks is refused by name.
     """
     exam = await _exam_or_404(db, exam_id)
+    # A teacher edits the datesheet of their own classes only, as they publish
+    # and delete only those. Without it any teacher could move, re-time or
+    # drop the papers of a class they have nothing to do with.
+    await assert_exam_in_scope(db, exam, principal)
     all_subjects = list((await db.execute(select(Subject))).scalars())
     subjects = {str(s.id): s.name for s in all_subjects}
     # Names the checks can quote — a row picked from the catalogue arrives with
@@ -914,7 +998,25 @@ async def save_exam_attendance(
     exam = await _exam_or_404(db, exam_id)
     assert_marks_open(exam)
     papers = {str(p.id): p for p in await _papers(db, exam.id)}
-    roster = {str(s.id) for s in await _roster(db, exam)}
+    roster = {str(s.id): str(s.section_id) for s in await _roster(db, exam)}
+    # Absent clears the pupil's mark on that paper, so marking attendance is
+    # held to who may mark the paper (save_marks): a teacher only for the
+    # sections they mark its subject in. Any teacher used to be able to mark
+    # any candidate absent on any paper and wipe the score. Checked for every
+    # entry before anything is written.
+    scopes: dict[str, set[str] | None] = {}
+    for e in body.entries:
+        paper = papers.get(e.paper_id)
+        if paper is None or e.student_id not in roster:
+            continue  # refused with its own message below
+        key = str(paper.subject_id)
+        if key not in scopes:
+            scopes[key] = await marking_sections(db, principal, paper.subject_id)
+        scope = scopes[key]
+        if scope is not None and roster[e.student_id] not in scope:
+            raise ForbiddenError(
+                f"You can mark {paper.subject_name or 'this subject'} attendance only for the sections you teach it in."
+            )
     existing = {
         (str(m.paper_id), str(m.student_id)): m
         for m in ((await db.execute(
@@ -1220,12 +1322,21 @@ async def _hall_ticket(db: AsyncSession, exam: Exam, student: Student) -> HallTi
 @router.get("/{exam_id}/hall-tickets", response_model=list[HallTicket])
 async def hall_tickets(
     exam_id: str,
-    _: Principal = Depends(_view),
+    principal: Principal = Depends(_staff_students),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[HallTicket]:
-    """Admit cards for the whole section, for the office to print in one run."""
+    """Admit cards for the whole section, for the office to print in one run.
+
+    Staff only (``_staff_students``): this was LMS_READ, so any parent or
+    student could download the whole cohort's cards. A teacher gets the
+    candidates of the sections they teach, as on a mark sheet.
+    """
     exam = await _exam_or_404(db, exam_id)
-    return [await _hall_ticket(db, exam, s) for s in await _roster(db, exam)]
+    roster = await _roster(db, exam)
+    mine = await my_section_ids(principal, db)
+    if mine is not None:
+        roster = [s for s in roster if str(s.section_id) in mine]
+    return [await _hall_ticket(db, exam, s) for s in roster]
 
 
 @router.get("/{exam_id}/hall-ticket/mine", response_model=HallTicket)
@@ -1249,6 +1360,12 @@ async def my_hall_ticket(
 # Grading schemes
 # ---------------------------------------------------------------------------
 scheme_router = APIRouter(prefix="/api/erp/grading-schemes", tags=["exams"])
+
+# A grading scheme decides every grade the school prints, on every exam that
+# uses it or falls back to the default. Writing one is the principal's (or the
+# exam office's) set-up, not a teacher's: it was LMS_MANAGE, so any teacher
+# could redraw the bands, or make their own scheme the school default.
+_scheme_edit = require(Permission.ERP_MANAGE)
 
 
 @scheme_router.get("", response_model=list[GradingSchemeOut])
@@ -1286,7 +1403,7 @@ async def _clear_default(db: AsyncSession, keep: str | None = None) -> None:
 @scheme_router.post("", response_model=GradingSchemeOut, status_code=status.HTTP_201_CREATED)
 async def create_scheme(
     body: GradingSchemeIn,
-    principal: Principal = Depends(_edit),
+    principal: Principal = Depends(_scheme_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> GradingSchemeOut:
     bands = _check_bands(body.bands)
@@ -1313,7 +1430,7 @@ async def create_scheme(
 async def update_scheme(
     scheme_id: str,
     body: GradingSchemeUpdate,
-    _: Principal = Depends(_edit),
+    _: Principal = Depends(_scheme_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> GradingSchemeOut:
     repo = GradingSchemeRepository(db)
@@ -1338,7 +1455,7 @@ async def update_scheme(
 @scheme_router.delete("/{scheme_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_scheme(
     scheme_id: str,
-    _: Principal = Depends(_edit),
+    _: Principal = Depends(_scheme_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> None:
     repo = GradingSchemeRepository(db)

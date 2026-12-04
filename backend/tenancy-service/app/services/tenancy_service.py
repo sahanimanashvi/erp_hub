@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
-from skolar_common.exceptions import ConflictError, ForbiddenError, NotFoundError
+from skolar_common.exceptions import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 from skolar_common.module_access import OFFICE_ROLES
 from skolar_common.rbac import ROLE_PERMISSIONS, Permission, Role
 from skolar_common.reserved import is_reserved_subdomain
@@ -32,6 +33,17 @@ IMPERSONATION_MINUTES = 30
 # (skolar_common.module_access). The route supplies it, because only the route
 # holds a session that can read the school's staff and settings rows.
 OfficeLoader = Callable[[Role], Awaitable[frozenset[Permission]]]
+# How many memberships a login holds outside the school asking ("Log in as").
+# The route supplies it: memberships are row-level secured per school, so only
+# a platform session can see the other schools' rows.
+OtherSchools = Callable[[], Awaitable[int]]
+
+NOT_ISSUED_HERE = (
+    "This login was not created by your school, so you can't log in as it."
+)
+SHARED_LOGIN = (
+    "This login is also used at another school, so you can't log in as it."
+)
 
 
 async def _token_perms(role: Role, office: OfficeLoader | None) -> list[str]:
@@ -139,7 +151,10 @@ class ContextService:
         impersonator: str | None = None,
         office: OfficeLoader | None = None,
         tie: dict | None = None,
+        not_after: int | None = None,
     ) -> tuple[str, str, int]:
+        """A school-scoped token for ``user_id``. ``not_after`` is the presented
+        token's ``exp``: the new token ends no later (see below)."""
         # A "Log in as" token (see impersonate) is used, never exchanged: a fresh
         # token minted from it would drop the mark and restart the clock, so the
         # 30-minute visit could be renewed for as long as anyone liked.
@@ -189,15 +204,28 @@ class ContextService:
             claims["email"] = email
         if tie:
             claims.update(tie)
+        # Switching narrows a session; it never extends one. This used to mint a
+        # full fresh lifetime from any access token, so a token renewed every
+        # 14 minutes lasted for ever: past sign-out, a password change, a reset
+        # authenticator, all of which end the refresh token, the only thing
+        # meant to renew a session. Now the new token ends when the presented
+        # one does, and a longer session goes through /api/auth/refresh, which
+        # checks all of that.
+        lifetime = timedelta(minutes=self.s.access_token_expire_minutes)
+        if not_after is not None:
+            left = not_after - time.time()
+            if left <= 0:
+                raise UnauthorizedError("This session has ended. Please sign in again.")
+            lifetime = min(lifetime, timedelta(seconds=left))
         token = create_token(
             subject=user_id,
             secret=self.s.jwt_secret_key,
             algorithm=self.s.jwt_algorithm,
-            expires_delta=timedelta(minutes=self.s.access_token_expire_minutes),
+            expires_delta=lifetime,
             token_type="access",
             extra_claims=claims,
         )
-        return token, role.value, self.s.access_token_expire_minutes * 60
+        return token, role.value, int(lifetime.total_seconds())
 
     async def impersonate(
         self, *, actor_user_id: str, actor_role: Role | None, actor_email: str | None,
@@ -205,6 +233,7 @@ class ContextService:
         schools: SchoolRepository, allowed_roles: frozenset[str] = IMPERSONABLE_ROLES,
         office: OfficeLoader | None = None,
         tie: dict | None = None,
+        other_schools: OtherSchools | None = None,
     ):
         """A school-scoped token for one of the school's staff, minted for its principal.
 
@@ -214,6 +243,11 @@ class ContextService:
         What keeps this from being a way around the school's own rules:
         - only the principal of THIS school (or the platform superadmin acting in
           it) may ask, and only for a staff login of the same school;
+        - and for the principal, only a login this school issued
+          (``managed_by_school_id``) that no other school uses: the rule
+          auth-service holds a school to before it may change a login
+          (app/login_owner.py there). A membership alone proves nothing, since
+          any existing login can be added to a school by email;
         - never for another principal or a superadmin, never for oneself;
         - the token holds the teacher's own role and permissions (with any office
           modules their own Designation grant gives them), nothing more;
@@ -255,6 +289,18 @@ class ContextService:
                 if allowed_roles == STUDENT_ROLES
                 else "This person has no active staff login at your school"
             )
+        if actor_role is not Role.SUPERADMIN:
+            # A principal could add any existing login to the school as a teacher
+            # (by email, or by its raw id until that was refused) and then open
+            # it: a session as that person, with their name and email, their
+            # devices, and a first password set on a login that had none. So
+            # only a login the school issued and shares with no other school,
+            # as for a password reset. The platform may open any of them, as it
+            # may change them (login_owner: platform=True).
+            if str(target_user.get("managed_by_school_id") or "") != str(school_uuid):
+                raise ForbiddenError(NOT_ISSUED_HERE)
+            if other_schools is None or await other_schools():
+                raise ForbiddenError(SHARED_LOGIN)
         # A teacher membership first: it is the portal the button promises.
         membership = sorted(held, key=lambda m: m.role != Role.TEACHER.value)[0]
         role = Role(membership.role)

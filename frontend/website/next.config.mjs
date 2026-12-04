@@ -228,6 +228,8 @@ const nextConfig = {
     return SINGLE_ORIGIN ? singleOriginRedirects() : [];
   },
   async headers() {
+    // The /site-preview sandbox is set in middleware.ts (schoolSiteProxy): Next
+    // drops these headers on a rewrite to another server.
     return portalHeaders();
   },
   async rewrites() {

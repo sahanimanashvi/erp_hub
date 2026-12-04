@@ -14,14 +14,14 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends
-from skolar_common.exceptions import AppError, ForbiddenError, NotFoundError
+from skolar_common.exceptions import AppError, ForbiddenError, NotFoundError, UnauthorizedError
 from skolar_common.module_access import load_grants, office_permissions
 from skolar_common.rbac import Permission, Principal, Role
 from skolar_common.sites import tie_of
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import current_principal, get_tenant_db, school_session
+from app.api.deps import current_principal, get_tenant_db, platform_session, school_session
 from app.repositories import ActivityLogRepository, MembershipRepository, SchoolRepository
 from app.schemas import (
     ContextSwitchRequest,
@@ -63,6 +63,18 @@ async def switch_context(
     principal: Principal = Depends(current_principal),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> ScopedTokenOut:
+    # The login is read again here rather than believed from the token. A token
+    # says what was true when it was issued, and this switch minted new tokens
+    # from old ones: a login switched off since, or a super admin who has lost
+    # the role (the super-admin branch below checks nothing else), went on
+    # getting tokens for as long as they kept switching.
+    login = await _login_of(db, principal.user_id)
+    if login is None or not login.get("is_active"):
+        raise UnauthorizedError("This account has been deactivated. Please sign in again.")
+    if principal.is_superadmin and not login.get("is_superadmin"):
+        raise UnauthorizedError(
+            "This account is no longer a platform administrator. Please sign in again."
+        )
     svc = ContextService(MembershipRepository(db), get_settings())
     token, role, expires_in = await svc.switch(
         user_id=principal.user_id, school_id=body.school_id,
@@ -71,6 +83,8 @@ async def switch_context(
         impersonator=principal.impersonator,
         office=_office_loader(body.school_id, principal.user_id, principal.email),
         tie=tie_of(principal),
+        # The new token ends when the presented one does (ContextService.switch).
+        not_after=principal.expires_at,
     )
     # The super admin entering a school, or anyone switching inside a borrowed
     # session, acts in that school with nobody there having let them in: each
@@ -98,11 +112,30 @@ async def _login_of(db: AsyncSession, user_id: str) -> dict | None:
     row = (await db.execute(
         sa_text(
             "SELECT id::text AS id, email, full_name, is_active, is_verified, is_superadmin, "
-            "auth_provider FROM users WHERE id = CAST(:id AS uuid)"
+            "auth_provider, managed_by_school_id::text AS managed_by_school_id "
+            "FROM users WHERE id = CAST(:id AS uuid)"
         ),
         {"id": uid},
     )).mappings().first()
     return dict(row) if row else None
+
+
+def _other_schools(user_id: str, school_id: str | None):
+    """How many memberships the login holds outside this school, in any status:
+    the question auth-service's login_owner.other_school_count answers. Read in
+    a platform session, since memberships are row-level secured per school and
+    the question is precisely about the OTHER schools."""
+    async def count() -> int:
+        async with platform_session() as s:
+            n = await s.scalar(
+                sa_text(
+                    "SELECT count(*) FROM memberships "
+                    "WHERE user_id = CAST(:u AS uuid) AND school_id <> CAST(:s AS uuid)"
+                ),
+                {"u": str(user_id), "s": str(school_id)},
+            )
+        return int(n or 0)
+    return count
 
 
 async def _login_for_student(
@@ -227,6 +260,7 @@ async def impersonate(
             principal.school_id, str(target_id), target.get("email") if target else None,
         ),
         tie=tie_of(principal),
+        other_schools=_other_schools(str(target_id), principal.school_id),
     )
     assert target is not None  # impersonate() refuses a missing login
     if link_student:

@@ -108,6 +108,25 @@ def client_identity(request: Request) -> str:
     return str(peer_ip) if peer_ip is not None else (peer or "unknown")
 
 
+def client_bucket(request: Request) -> str:
+    """The allowance a request spends: its client address, but an IPv6 address
+    counted by its /64.
+
+    One IPv6 subscriber is handed a whole /64 (2^64 addresses) and can pick a
+    new one for every request, so a limit per single address let one attacker
+    guess passwords without end. A /64 is what one household, phone or school
+    network gets, which makes it the IPv6 equivalent of one IPv4 address.
+    """
+    who = client_identity(request)
+    try:
+        ip = ipaddress.ip_address(who)
+    except ValueError:
+        return who
+    if ip.version == 6:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return who
+
+
 async def _bump(redis, key: str, seconds: int) -> tuple[int, int]:
     """Count one hit against ``key`` and return ``(count, seconds left)``.
 
@@ -147,7 +166,7 @@ class RateLimiter:
         if redis is None:
             return  # not wired — fail open
 
-        key = f"rl:{self.scope}:{client_identity(request)}"
+        key = f"rl:{self.scope}:{client_bucket(request)}"
         # Fail OPEN on Redis errors: a limiter outage must never take down auth.
         # The 429 raise happens OUTSIDE this try so it isn't swallowed.
         try:
@@ -175,15 +194,24 @@ class FailureLimiter:
     failure is counted.
 
     Two keys, because they stop different attacks:
-      * per IP: one address trying many accounts (spraying);
+      * per IP (an IPv6 client by its /64, see client_bucket): one address
+        trying many accounts (spraying);
       * per account: many addresses trying one account.
     The account key is the reason a shared school IP is safe to allow more —
     one person mistyping their password cannot lock the building out.
 
+    Every attempt is counted BEFORE the password is checked, and a right one
+    is handed back afterwards. The limiter used to read the counts first and
+    add a failure only once the check had failed, so guesses sent at the same
+    moment all read the same count and were all checked: the limit held only
+    against an attacker polite enough to wait for each answer. INCR is atomic,
+    so now each guess takes its own number and the ones past the limit are
+    never checked (OtpService.verify does the same for one-time codes).
+
     Usage, inside the route:
-        await limiter.check(request, account=email)      # before verifying
-        ... on bad credentials: await limiter.fail(request, account=email)
-        ... on success:         await limiter.clear(account=email, request=request)
+        await limiter.attempt(request, account=key)     # before verifying
+        ... on success: await limiter.succeeded(request, account=key)
+        ... on failure: nothing more, the attempt is already counted
     """
 
     def __init__(self, *, scope: str, ip_failures: int, ip_seconds: int,
@@ -193,55 +221,51 @@ class FailureLimiter:
         self.account_failures, self.account_seconds = account_failures, account_seconds
 
     def _keys(self, request: Request, account: str) -> tuple[str, str]:
-        return (f"rlf:{self.scope}:ip:{client_identity(request)}",
+        return (f"rlf:{self.scope}:ip:{client_bucket(request)}",
                 f"rlf:{self.scope}:acct:{account.strip().lower()}")
 
-    async def check(self, request: Request, *, account: str) -> None:
+    async def attempt(self, request: Request, *, account: str) -> None:
+        """Count this attempt, and refuse it when its IP or account is past the limit.
+
+        An attempt the IP is refused for is not charged to the account: a
+        sprayer whose address is already blocked must not go on locking
+        other people's accounts. Each key keeps the window its first hit
+        opened (_bump), so hammering a locked key does not extend the lock.
+        """
         redis = getattr(request.app.state, "redis", None)
         if redis is None:
             return
         ip_key, acct_key = self._keys(request, account)
         try:
-            ip_n = int(await redis.get(ip_key) or 0)
-            acct_n = int(await redis.get(acct_key) or 0)
-            blocked_key = (ip_key if ip_n >= self.ip_failures
-                           else acct_key if acct_n >= self.account_failures else None)
-            ttl = await redis.ttl(blocked_key) if blocked_key else 0
-            if blocked_key and ttl < 0:
-                # A strike key stranded without an expiry (see _bump) is worse
-                # here than anywhere: check() raises before the route reaches
-                # fail(), so nothing would ever touch the key again and the
-                # account — or the whole IP — would be locked out for ever.
-                # Give it the window it should have had and let it drain.
-                ttl = self.ip_seconds if blocked_key == ip_key else self.account_seconds
-                await redis.expire(blocked_key, ttl)
+            ip_n, ip_ttl = await _bump(redis, ip_key, self.ip_seconds)
+            retry = ip_ttl if ip_n > self.ip_failures else None
+            if retry is None:
+                acct_n, acct_ttl = await _bump(redis, acct_key, self.account_seconds)
+                retry = acct_ttl if acct_n > self.account_failures else None
         except Exception:  # noqa: BLE001 — fail open, as RateLimiter does
             _log.warning("ratelimit_backend_unavailable", scope=self.scope)
             return
-        if blocked_key:
+        if retry is not None:
             raise TooManyRequestsError(
                 "Too many wrong attempts. Try again in a few minutes.",
-                details={"retry_after": max(ttl, 1)},
+                details={"retry_after": max(retry, 1)},
             )
 
-    async def fail(self, request: Request, *, account: str) -> None:
+    async def succeeded(self, request: Request, *, account: str) -> None:
+        """A correct password: this attempt was no guess.
+
+        The ACCOUNT's strikes are wiped. The IP only gets back the one attempt
+        it was charged, never its whole count: a sprayer who knows one password
+        must not reset the counter on all their other guesses.
+        """
         redis = getattr(request.app.state, "redis", None)
         if redis is None:
             return
         ip_key, acct_key = self._keys(request, account)
         try:
-            for key, window in ((ip_key, self.ip_seconds), (acct_key, self.account_seconds)):
-                await _bump(redis, key, window)
-        except Exception:  # noqa: BLE001
-            _log.warning("ratelimit_backend_unavailable", scope=self.scope)
-
-    async def clear(self, request: Request, *, account: str) -> None:
-        """A correct password wipes that ACCOUNT's strikes (not the IP's — a
-        sprayer who knows one password must not reset their own counter)."""
-        redis = getattr(request.app.state, "redis", None)
-        if redis is None:
-            return
-        try:
-            await redis.delete(self._keys(request, account)[1])
+            if int(await redis.decr(ip_key)) < 0:
+                # The window ran out between the two calls: nothing to give back.
+                await redis.delete(ip_key)
+            await redis.delete(acct_key)
         except Exception:  # noqa: BLE001
             pass

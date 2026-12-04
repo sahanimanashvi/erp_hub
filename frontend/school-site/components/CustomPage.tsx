@@ -1,3 +1,4 @@
+import { escapeAttr, styleText } from "@/lib/escape";
 import type { Page, Site } from "@/lib/site";
 
 /**
@@ -45,6 +46,13 @@ import type { Page, Site } from "@/lib/site";
  *
  * `/api/...` is left alone: both origins proxy it to the gateway, which is what
  * makes one image URL work from either.
+ *
+ * What this adds to the markup is escaped as an attribute value. `base` is
+ * already one of three fixed prefixes (`previewBase`) and `query` is
+ * URL-encoded, so neither should be able to hold a quote — but both come from
+ * the address bar and the result is written into the page unescaped, so the
+ * escaping does not lean on that. The page's own `path` and `hash` are left as
+ * they are: they were already inside this attribute.
  */
 function reproxy(html: string, base: string, query: string): string {
   if (!base) return html;
@@ -53,8 +61,8 @@ function reproxy(html: string, base: string, query: string): string {
     (_m, head: string, q: string, rest: string) => {
       const [path, hash = ""] = rest.split("#");
       const sep = path?.includes("?") ? "&" : "?";
-      const tail = query ? `${sep}${query}` : "";
-      return `${head}${q}${base}/${path ?? ""}${tail}${hash ? `#${hash}` : ""}${q}`;
+      const tail = query ? escapeAttr(`${sep}${query}`) : "";
+      return `${head}${q}${escapeAttr(base)}/${path ?? ""}${tail}${hash ? `#${hash}` : ""}${q}`;
     },
   );
 }
@@ -78,8 +86,10 @@ export function CustomPage({
       {/* Before the markup, so the first paint is already styled. Tailwind's
           preflight has run underneath this, so the stylesheet is expected to
           set its own type scale rather than inherit browser defaults. */}
+      {/* styleText: the stylesheet must not be able to end its own <style>
+          and carry on as markup (lib/escape.ts). */}
       {site.custom_css ? (
-        <style dangerouslySetInnerHTML={{ __html: site.custom_css }} />
+        <style dangerouslySetInnerHTML={{ __html: styleText(site.custom_css) }} />
       ) : null}
 
       <div dangerouslySetInnerHTML={{ __html: html }} />

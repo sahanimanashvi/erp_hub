@@ -170,6 +170,29 @@ async def _my_staff_id(db: AsyncSession, principal: Principal):
     return row
 
 
+async def _assert_guardian_of(db: AsyncSession, guardian_id, student_id) -> None:
+    """The parent a meeting is booked with must be a guardian of its student.
+
+    ``guardian_id`` is what puts a meeting on a parent's portal (meetings/mine),
+    and it was taken from the body unchecked: a teacher could book a meeting
+    about their own pupil with any parent in the school, who was then shown
+    the child's name and the meeting's notes.
+    """
+    if guardian_id is None:
+        return
+    if student_id is None:
+        raise ValidationError("Choose the student the meeting is about as well as the parent.")
+    try:
+        gid, sid = uuid.UUID(str(guardian_id)), uuid.UUID(str(student_id))
+    except ValueError as exc:
+        raise ValidationError("That parent is not a guardian of this student.") from exc
+    linked = (await db.execute(text(
+        "SELECT 1 FROM student_guardians WHERE guardian_id = :g AND student_id = :s LIMIT 1"
+    ), {"g": str(gid), "s": str(sid)})).first()
+    if linked is None:
+        raise ForbiddenError("That parent is not a guardian of this student.")
+
+
 @router.post("/meetings", response_model=PtmMeetingOut, status_code=status.HTTP_201_CREATED)
 async def create_meeting(
     body: PtmMeetingCreate,
@@ -188,6 +211,7 @@ async def create_meeting(
         raise ValidationError("A meeting can't be scheduled in the past.")
     await assert_student_in_scope(body.student_id, principal, db)
     await assert_section_in_scope(body.section_id, principal, db)
+    await _assert_guardian_of(db, body.guardian_id, body.student_id)
     await check_in_school_hours(db, body.scheduled_at, body.duration_mins)
     staff = await _my_staff_id(db, principal)
     data = body.model_dump()

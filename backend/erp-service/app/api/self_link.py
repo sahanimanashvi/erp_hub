@@ -6,6 +6,10 @@ behind the token. Three ways it can be found, most reliable first:
 1. ``staff.user_id`` — the explicit link set when the office created the login.
 2. A matching email — records imported or seeded without the link still belong
    to that person, so the match is persisted and step 1 works from then on.
+   Only for a caller signed in as an employee (``_STAFF_ROLES``): a parent or a
+   pupil whose address is on a staff record (a family email typed there, a
+   shared address) was linked to it, and /payroll/payslips/mine and /staff/me
+   then served that employee's payslips and record.
 3. Nothing at all, for a principal: the head of the school IS an employee, so a
    Staff record is provisioned for them rather than locking them out of every
    self-service screen. Only for principals — a teacher with no record has one
@@ -26,6 +30,10 @@ from app.models import Staff
 # Employee number given to a self-provisioned principal. Fixed rather than
 # sequential so re-running against the same school can't mint a second one.
 PRINCIPAL_EMPLOYEE_NO = "EMP-PRINCIPAL"
+
+# The roles that sign in as an employee, and so may be matched to a staff
+# record by email. Never parent or student.
+_STAFF_ROLES = frozenset({Role.PRINCIPAL, Role.TEACHER, Role.STAFF, Role.HR, Role.ACCOUNTANT})
 
 
 async def _user_identity(db: AsyncSession, user_id: str) -> tuple[str | None, str | None]:
@@ -53,6 +61,8 @@ async def resolve_my_staff(
     )).scalar_one_or_none()
     if staff is not None:
         return staff
+    if principal.role not in _STAFF_ROLES:
+        return None
 
     email, full_name = await _user_identity(db, principal.user_id)
     if email:

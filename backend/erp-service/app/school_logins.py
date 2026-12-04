@@ -14,6 +14,13 @@ Two rules keep one school's logins out of another's hands:
   an existing one for its email, the second school's pupil was linked to the
   first school's login — one login opening both schools. A made-up address
   now carries the school, and an existing login is never reused for one.
+
+* These are FAMILY logins. The school also issues its principal's and staff's
+  logins, so "this school issued it" alone let Student Logins type the
+  principal's email, link the principal's login to a pupil and reset its
+  password. Every create and reset here says ``family_only``, and auth refuses
+  a login that holds any role but student and parent, anywhere; linking also
+  checks this school's memberships itself (``assert_family_login``).
 """
 
 from __future__ import annotations
@@ -86,15 +93,16 @@ async def create_login(
     """Create a login issued by ``school_id``. Returns {"id", "email", "existed"}.
 
     A real email that already has a login is returned as it is (the same parent
-    may have children at two schools; their password is not touched). A made-up
-    address must be new: if it is taken, a random suffix is added rather than
-    linking this person to whoever holds it.
+    may have children at two schools; their password is not touched), unless
+    that login holds a staff or principal role: auth refuses it (409). A
+    made-up address must be new: if it is taken, a random suffix is added
+    rather than linking this person to whoever holds it.
     """
     address = email
     for _ in range(4):
         created = await auth_post("/users", {
             "email": address, "password": password, "full_name": full_name,
-            "school_id": str(school_id),
+            "school_id": str(school_id), "family_only": True,
         })
         if not (made_up and created.get("existed")):
             return {"id": created["id"], "email": address, "existed": bool(created.get("existed"))}
@@ -104,15 +112,51 @@ async def create_login(
 
 
 async def reset_password(*, user_id: str, email: str | None, password: str, school_id: str) -> None:
-    """Reset a login this school issued (auth refuses anyone else's)."""
+    """Reset a family login this school issued (auth refuses anyone else's, and
+    any login that also holds a staff or principal role)."""
     await auth_post("/users/set-password", {
         "user_id": str(user_id), "email": email, "password": password,
-        "school_id": str(school_id),
+        "school_id": str(school_id), "family_only": True,
     })
 
 
-async def member_login(db: AsyncSession, user_id: object, school_id: object) -> uuid.UUID | None:
-    """A ``user_id`` sent in a request body, accepted only if it is this school's.
+#: The roles a pupil's or a family's login holds; all these routes ever grant.
+FAMILY_ROLES: tuple[str, ...] = ("student", "parent")
+#: The roles an employee's login is given for their staff record (tenancy's
+#: provision-member). Not the principal's: no staff record speaks for that
+#: login, so deleting or editing one never reaches it.
+STAFF_ROLES: tuple[str, ...] = ("accountant", "hr", "staff", "teacher")
+
+STAFF_LOGIN_TAKEN = (
+    "This email already signs in to this school as staff, so it can't also be "
+    "used as a student or parent login. Use a different email address."
+)
+
+
+async def assert_family_login(db: AsyncSession, user_id: object, school_id: object) -> None:
+    """Refuse to link a pupil or a family to a login that holds any other role here.
+
+    auth checks the same across every school (``family_only``); this is the
+    school's own memberships, read before anything is linked, so a login that
+    signs in here as a teacher or as the principal is never tied to a pupil's
+    record even if auth answered from an older build.
+    """
+    row = (await db.execute(
+        text(
+            "SELECT role FROM memberships WHERE user_id = :u AND school_id = :s "
+            "AND role <> ALL(CAST(:fam AS text[])) LIMIT 1"
+        ),
+        {"u": uuid.UUID(str(user_id)), "s": uuid.UUID(str(school_id)), "fam": list(FAMILY_ROLES)},
+    )).first()
+    if row is not None:
+        raise ConflictError(STAFF_LOGIN_TAKEN)
+
+
+async def member_login(
+    db: AsyncSession, user_id: object, school_id: object, *, record_id: object = None,
+) -> uuid.UUID | None:
+    """A ``user_id`` sent in a request body, accepted only if it is this school's
+    and no other record's.
 
     Staff, pupil and guardian records carry the login they sign in with. The
     screens send one they have just made a member of this school (tenancy
@@ -122,6 +166,11 @@ async def member_login(db: AsyncSession, user_id: object, school_id: object) -> 
     but the link would still steer messages, fee receipts and "reset password"
     at someone the school does not hold. So the login must already be a member
     here; anything else is refused.
+
+    Nor may it already be another record's here (``record_id`` is the record
+    being edited, which may keep its own). A staff or pupil record pointed at
+    the principal's login, or a colleague's, made that login the record's:
+    deleting the record removed it, and editing the record's email moved it.
     """
     if user_id in (None, ""):
         return None
@@ -135,7 +184,33 @@ async def member_login(db: AsyncSession, user_id: object, school_id: object) -> 
     )).first()
     if found is None:
         raise ForbiddenError("That login is not a member of this school.")
+    other = (await db.execute(
+        text(
+            "SELECT kind, first_name, last_name FROM ("
+            " SELECT 'an employee' AS kind, id, user_id, first_name, last_name FROM staff"
+            " UNION ALL SELECT 'a student', id, user_id, first_name, last_name FROM students"
+            " UNION ALL SELECT 'a parent', id, user_id, first_name, last_name FROM guardians"
+            ") AS linked WHERE user_id = :u "
+            "AND (CAST(:r AS uuid) IS NULL OR id <> CAST(:r AS uuid)) LIMIT 1"
+        ),
+        {"u": uid, "r": str(record_id) if record_id else None},
+    )).first()
+    if other is not None:
+        name = f"{other[1] or ''} {other[2] or ''}".strip()
+        raise ConflictError(
+            f"That login already belongs to {other[0]}{f' ({name})' if name else ''}. "
+            "Each record needs its own login."
+        )
     return uid
 
 
-__all__ = ["auth_post", "create_login", "made_up_address", "member_login", "reset_password"]
+__all__ = [
+    "FAMILY_ROLES",
+    "STAFF_ROLES",
+    "assert_family_login",
+    "auth_post",
+    "create_login",
+    "made_up_address",
+    "member_login",
+    "reset_password",
+]

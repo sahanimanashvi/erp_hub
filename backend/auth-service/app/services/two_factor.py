@@ -26,7 +26,10 @@ A lost phone: on the server, ``python deploy/backend/admin_tool.py reset-2fa
 The secret is stored encrypted (Fernet) under a key derived from
 JWT_SECRET_KEY, so a copy of the database alone does not give the codes away.
 Each code works once: the time step of the last accepted code is kept and an
-equal or earlier one is refused.
+equal or earlier one is refused, with a compare-and-set
+(``UserRepository.claim_totp_step``) so two requests with the same code cannot
+both pass. A challenge takes CHALLENGE_ATTEMPTS codes at most; after that the
+password has to be entered again.
 """
 
 from __future__ import annotations
@@ -40,8 +43,10 @@ import time
 from datetime import timedelta
 from urllib.parse import quote, urlencode
 
+import structlog
 from cryptography.fernet import Fernet, InvalidToken
 from skolar_common.exceptions import UnauthorizedError
+from skolar_common.ratelimit import _bump
 from skolar_common.security import TokenError, create_token, decode_token
 
 STEP = 30
@@ -49,6 +54,10 @@ DIGITS = 6
 # One step either side: a phone whose clock is up to 30 seconds off still works.
 WINDOW = 1
 CHALLENGE_TTL = timedelta(minutes=5)
+# Codes one challenge may be tried with. The per-account limit (10 wrong in 15
+# minutes, routes/auth.py) bounds the guessing overall; this makes each right
+# password worth a handful of tries rather than all ten.
+CHALLENGE_ATTEMPTS = 5
 CHALLENGE_TYPE = "2fa"
 ISSUER = "Skolar"
 EXPIRED = "This sign-in has expired. Enter your password again."
@@ -142,6 +151,29 @@ def read_challenge(token: str, settings) -> dict:
     if claims.get("type") != CHALLENGE_TYPE or not claims.get("sub"):
         raise UnauthorizedError(EXPIRED)
     return claims
+
+
+_log = structlog.get_logger("auth.2fa")
+
+
+async def spend_attempt(redis, claims: dict) -> None:
+    """Count one code tried on this challenge; past CHALLENGE_ATTEMPTS it is spent.
+
+    Counted (INCR) before the code is checked, so codes sent together cannot
+    all be tried. Fails open on a Redis outage, like the rate limiters: the
+    per-account limit and the challenge's five minutes still hold.
+    """
+    if redis is None:
+        return
+    key = f"2fa:challenge:{claims.get('jti')}"
+    try:
+        # _bump re-applies a lost expiry on any hit (see skolar_common.ratelimit).
+        tried, _ = await _bump(redis, key, int(CHALLENGE_TTL.total_seconds()))
+    except Exception:  # noqa: BLE001
+        _log.warning("2fa_challenge_count_unavailable")
+        return
+    if tried > CHALLENGE_ATTEMPTS:
+        raise UnauthorizedError(EXPIRED)
 
 
 def binding_of(claims: dict) -> dict | None:

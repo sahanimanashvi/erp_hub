@@ -15,6 +15,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from skolar_common.notify import members_of_school, notify_users
 from skolar_common.rbac import Permission, Principal
+from skolar_common.teacher_scope import my_section_ids
+
+from app import notice_html
 
 PERSONAS = ("student", "teacher", "principal", "parent", "admin", "platform")
 
@@ -448,10 +451,44 @@ async def parent_child_fees(db, p, child: str | None = None, **_):
 
 
 # --------------------------- ANNOUNCEMENTS (all personas) ---------------------------
+# The notices a reader may see, as comm-service's notice board decides it
+# (routes/announcements.py, _readers_announcements): school-wide ones, ones for
+# the reader's role (every employee role also reads "staff" notices), and their
+# own; and only inside the display window, unless they wrote it. Both reads
+# below used to take the six newest rows of the whole table, so a student or a
+# parent asking the assistant was read staff-only notices and notices scheduled
+# for next week. The super admin inside a school sees every notice, as there.
+_EMPLOYEE_ROLES = ("staff", "teacher", "accountant", "hr", "principal")
+_NOTICE_VISIBLE = (
+    "(CAST(:every AS boolean) OR ("
+    " (audience_type = 'school'"
+    "  OR (audience_type = 'role'"
+    "      AND ',' || coalesce(audience_value, '') || ',' LIKE ANY(CAST(:roles AS text[])))"
+    "  OR author_id = CAST(:me AS uuid))"
+    " AND (((starts_on IS NULL OR starts_on <= CAST(:today AS date))"
+    "       AND (ends_on IS NULL OR ends_on >= CAST(:today AS date)))"
+    "      OR author_id = CAST(:me AS uuid))))"
+)
+
+
+def _notice_params(p) -> dict:
+    """The reader's side of ``_NOTICE_VISIBLE``."""
+    role = getattr(p, "role", None)
+    value = role.value if role is not None else ""
+    targets = [value] + (["staff"] if value in _EMPLOYEE_ROLES else [])
+    return {
+        "every": bool(getattr(p, "is_superadmin", False)),
+        "roles": [f"%,{t},%" for t in targets if t],
+        "me": str(p.user_id) if getattr(p, "user_id", None) else None,
+        "today": date.today(),
+    }
+
+
 async def announcements(db, p, **_):
     rows = (await db.execute(text(
-        "SELECT title, body, is_pinned FROM announcements ORDER BY is_pinned DESC, created_at DESC LIMIT 6"
-    ))).all()
+        "SELECT title, body, is_pinned FROM announcements WHERE " + _NOTICE_VISIBLE +
+        " ORDER BY is_pinned DESC, created_at DESC LIMIT 6"
+    ), _notice_params(p))).all()
     if not rows:
         return "No announcements have been posted."
 
@@ -523,12 +560,27 @@ async def teacher_assignments(db, p, **_):
 
 # --------------------------- STAFF: look up any student ---------------------------
 async def find_student(db, p, name: str = "", **_):
+    # The teacher persona is also the accountant's, HR's and every staff
+    # member's (routes/assistant.py, _ROLE_PERSONAS), and this read any pupil's
+    # class and attendance for all of them: HR, who may not read student
+    # records at all, and a teacher, for children they do not teach. Now it
+    # needs STUDENT_READ, and a teacher finds only pupils in their own
+    # sections, as everywhere else (skolar_common.teacher_scope).
+    if not _can(p, Permission.STUDENT_READ):
+        return "You don't have permission to look up students."
+    sections = await my_section_ids(p, db)
+    if sections is not None and not sections:
+        return "You have no classes assigned, so there are no students for you to look up."
     q = f"%{(name or '').strip().lower()}%"
+    scope, args = "", {"q": q}
+    if sections is not None:
+        scope = " AND section_id = ANY(CAST(:secs AS uuid[]))"
+        args["secs"] = sorted(sections)
     rows = (await db.execute(text(
         "SELECT id, section_id, first_name, last_name FROM students WHERE "
-        "lower(first_name || ' ' || coalesce(last_name,'')) LIKE :q "
-        "OR lower(coalesce(admission_no,'')) LIKE :q LIMIT 3"
-    ), {"q": q})).all()
+        "(lower(first_name || ' ' || coalesce(last_name,'')) LIKE :q "
+        "OR lower(coalesce(admission_no,'')) LIKE :q)" + scope + " LIMIT 3"
+    ), args)).all()
     if not rows:
         return f"No student found matching '{name}'."
     out = []
@@ -698,9 +750,10 @@ _LOOKUPS: dict[str, tuple[str, str]] = {
     "certificates": ("Certificates issued, by type",
         "SELECT coalesce(cert_type,'(unset)') AS kind, count(*) AS n "
         "FROM certificates GROUP BY cert_type ORDER BY n DESC LIMIT 12"),
+    # Filtered as the notice board filters its reader (see _NOTICE_VISIBLE).
     "notices": ("Recent announcements",
-        "SELECT title, created_at::date::text AS on_date FROM announcements "
-        "ORDER BY created_at DESC LIMIT 10"),
+        "SELECT title, created_at::date::text AS on_date FROM announcements WHERE "
+        + _NOTICE_VISIBLE + " ORDER BY created_at DESC LIMIT 10"),
     "ptm": ("Parent-teacher meetings by type",
         "SELECT coalesce(meeting_type,'(unset)') AS kind, count(*) AS n "
         "FROM ptm_meetings GROUP BY meeting_type ORDER BY n DESC LIMIT 8"),
@@ -739,9 +792,10 @@ async def erp_lookup(db, p, topic: str = "", **_):
     # Run inside a SAVEPOINT. Postgres aborts the whole transaction on any error,
     # so a lookup that hits schema drift would otherwise leave the session unusable
     # and take the conversation down with it — the reply could not even be saved.
+    params = _notice_params(p) if key == "notices" else {}
     try:
         async with db.begin_nested():
-            rows = (await db.execute(text(sql))).all()
+            rows = (await db.execute(text(sql), params)).all()
     except Exception:  # noqa: BLE001 — a missing table must not kill the answer
         return f"{label}: that area could not be read just now."
     if not rows:
@@ -774,7 +828,21 @@ _ROLE_AUDIENCE = {"students": "student", "student": "student", "parents": "guard
                   "parent": "guardian", "staff": "staff", "teachers": "teacher", "teacher": "teacher"}
 
 
-async def post_announcement(db, p, title: str = "", body: str = "", audience: str = "school", **_):
+def _clean_notice_body(body: str, title: str) -> str:
+    """The body as comm-service stores a notice: a rich body keeps only the
+    allowed tags (app/notice_html.py), and one with no words is no body. The
+    text here is the model's, and a question can steer the model, so it is
+    cleaned exactly as a notice typed into the Notices editor is."""
+    text_ = (body or title).strip()
+    if notice_html.is_html(text_):
+        text_ = notice_html.sanitize(text_)
+        if not notice_html.has_content(text_):
+            text_ = title.strip()
+    return text_
+
+
+async def post_announcement(db, p, title: str = "", body: str = "", audience: str = "school",
+                            email_sms: bool = False, **_):
     """Create a school announcement on the caller's behalf (needs COMM_ANNOUNCE)."""
     if not _can(p, Permission.COMM_ANNOUNCE):
         return "You don't have permission to post announcements."
@@ -785,17 +853,23 @@ async def post_announcement(db, p, title: str = "", body: str = "", audience: st
         return "I need a short title for the announcement."
     aud = (audience or "school").strip().lower()
     atype, aval = ("school", None) if aud in ("school", "everyone", "all", "") else ("role", _ROLE_AUDIENCE.get(aud, "student"))
+    clean = _clean_notice_body(body, title)
     ann_id = (await db.execute(text(
         "INSERT INTO announcements (school_id, author_id, title, body, audience_type, audience_value) "
         "VALUES (:sch, :author, :title, :body, :atype, :aval) RETURNING id"
     ), {"sch": str(sch), "author": str(p.user_id), "title": title.strip()[:200],
-        "body": (body or title).strip(), "atype": atype, "aval": aval})).scalar()
+        "body": clean, "atype": atype, "aval": aval})).scalar()
     # Fan out to the audience's notification bell (same as the comm endpoint does).
     try:
         audience = await members_of_school(db, sch, role=aval if atype == "role" else None)
+        # The bell, and push. notify_users also e-mails and texts every
+        # recipient unless told not to (email_sms defaults to True), so one
+        # chat turn used to send an SMS to the whole school. That happens now
+        # only when the person asked for it in so many words (the tool's
+        # email_sms argument); the bell shows text, so it gets the words.
         await notify_users(db, school_id=sch, user_ids=audience, kind="announcement",
-                           title=title.strip()[:200], body=(body or title).strip()[:280],
-                           reference_id=ann_id, exclude=p.user_id)
+                           title=title.strip()[:200], body=notice_html.plain_text(clean)[:280],
+                           reference_id=ann_id, exclude=p.user_id, email_sms=bool(email_sms))
     except Exception:  # noqa: BLE001 — never break the bot's reply over fan-out
         pass
     who = "school-wide" if atype == "school" else f"to {aud}"
@@ -818,6 +892,7 @@ _ANNOUNCE_PARAM = {"type": "object", "properties": {
     "title": {"type": "string", "description": "Short headline of the announcement"},
     "body": {"type": "string", "description": "Full announcement text/details"},
     "audience": {"type": "string", "description": "Who sees it: school (default/everyone), students, parents, or staff"},
+    "email_sms": {"type": "boolean", "description": "Also send it by e-mail and SMS. Only true when the user explicitly asked for e-mail or SMS; otherwise leave it out (it goes to the portals' notification bell)."},
 }, "required": ["title"]}
 
 # --------------------------- platform tools ---------------------------

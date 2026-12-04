@@ -26,14 +26,14 @@ import re
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Response, status
-from skolar_common import storage
+from skolar_common import sites, storage
 from skolar_common.exceptions import (
     AppError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
 )
-from skolar_common.rbac import Permission, Principal
+from skolar_common.rbac import Permission, Principal, Role
 from skolar_common.reserved import RESERVED_PAGE_SLUGS, is_reserved_page_slug
 from skolar_common.security import TokenError, create_token, decode_token
 from sqlalchemy import func, select, text
@@ -65,6 +65,24 @@ router = APIRouter(prefix="/api/erp/site", tags=["site"])
 _read = require(Permission.ERP_READ)
 _edit = require(Permission.ERP_MANAGE)
 _settings = get_settings()
+
+
+def _assert_may_write_code(principal: Principal) -> None:
+    """The site's own script, stylesheet and hand-written page HTML are the
+    principal's to write, not ERP_MANAGE's.
+
+    They run unescaped on the school's website (components/CustomPage.tsx), and
+    the editor frames that website on the portal's own origin (frontend/website
+    next.config.mjs ``schoolSiteRewrites``), where the sign-in tokens are kept.
+    Whoever saves them can therefore run script in the principal's session.
+    ERP_MANAGE comes with every office module a designation can tick (a
+    transport clerk holds it; skolar_common/module_access.py), so this follows
+    the principal's role, as setup.py's ``_PRINCIPAL_ONLY_SETTINGS`` does. The
+    rest of the site (template, words, colours, pages built from blocks) stays
+    with ERP_MANAGE.
+    """
+    if principal.role not in (Role.PRINCIPAL, Role.SUPERADMIN):
+        raise ForbiddenError("Only the principal can change the site's own HTML, CSS or JavaScript.")
 
 
 # ---------------------------------------------------------------------------
@@ -316,6 +334,8 @@ async def update_settings(
     principal: Principal = Depends(_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> SiteSettingsOut:
+    if body.custom_css is not None or body.custom_js is not None:
+        _assert_may_write_code(principal)
     row = await _get_or_create_settings(db, active_school_id(principal))
     if body.template_key is not None:
         if body.template_key not in _TEMPLATE_KEYS:
@@ -452,6 +472,8 @@ async def update_page(
     principal: Principal = Depends(_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> SitePageOut:
+    if body.html is not None:
+        _assert_may_write_code(principal)
     school_id = active_school_id(principal)
     row = (await db.execute(
         select(SitePage).where(SitePage.id == page_id)
@@ -1086,7 +1108,11 @@ _PREVIEW_TOKEN_TYPE = "site_preview"
 
 @router.post("/preview-token")
 async def mint_preview_token(
-    principal: Principal = Depends(_read),
+    # ERP_MANAGE, not ERP_READ: a preview runs the draft's own markup and
+    # script, and every teacher and office employee holds ERP_READ. Only the
+    # principal portal's Website screens ask for one, and those are the
+    # editor's (portals/principal/lib/site.ts, usePreviewToken).
+    principal: Principal = Depends(_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> dict:
     """A token the renderer will accept for this school's draft site."""
@@ -1095,26 +1121,30 @@ async def mint_preview_token(
         text("SELECT slug FROM schools WHERE id = :id"), {"id": school_id}
     )).first()
     await db.commit()
+    slug = (row[0] if row else "") or ""
     token = create_token(
         subject=school_id,
         secret=_settings.jwt_secret_key,
         algorithm=_settings.jwt_algorithm,
         expires_delta=_PREVIEW_TTL,
         token_type=_PREVIEW_TOKEN_TYPE,
+        # The one address this draft may render on: see _check_preview_address.
+        extra_claims={"site": slug.lower()},
     )
     return {
         "token": token,
-        "slug": row[0] if row else "",
+        "slug": slug,
         "expires_in": int(_PREVIEW_TTL.total_seconds()),
     }
 
 
-def _school_from_preview_token(token: str) -> str:
+def _school_from_preview_token(token: str, site: str | None = None) -> str:
     """school_id from a preview token, or 403.
 
     The ``type`` check is the important line: without it any valid access token
     would also open a preview, which quietly turns a 30-minute read-only grant
-    into whatever else that token can do.
+    into whatever else that token can do. ``site`` is the address the renderer
+    is serving the preview on; see ``_check_preview_address``.
     """
     try:
         claims = decode_token(
@@ -1127,7 +1157,36 @@ def _school_from_preview_token(token: str) -> str:
     subject = claims.get("sub")
     if not subject:
         raise ForbiddenError("Not a preview link")
+    _check_preview_address(claims, site)
     return str(subject)
+
+
+def _check_preview_address(claims: dict, site: str | None) -> None:
+    """A draft renders only on its own school's address, or 403.
+
+    The renderer runs a draft as written — its markup, stylesheet and script
+    (school-site components/CustomPage.tsx) — on whatever address it is opened
+    at, and a school's address is also its portal's origin, where its members'
+    sign-in tokens are kept. The token used to be checked for its school and
+    nothing else, so a teacher at school A could mint one and send school B's
+    principal ``https://<b>…/site-preview/?preview=<A's token>``: A's draft
+    script then ran on B's origin and could read B's principal's session.
+
+    So the renderer passes the school its Host names (``site``, from
+    resolveSlug) and the token must be that school's (its ``site`` claim, set
+    when minted). With per-school addresses on, nothing legitimately opens a
+    preview anywhere but on the school's own address — the editor is the
+    principal portal, which runs there — so a request naming no address is
+    refused as well. Off, every school shares one origin and there is no
+    address to tie a preview to; the /site-preview sandbox (website
+    next.config.mjs) is what stands between a draft and that origin.
+    """
+    bound = str(claims.get("site") or "").strip().lower()
+    asked = (site or "").strip().lower()
+    if asked and asked != bound:
+        raise ForbiddenError("This preview belongs to another school's address.")
+    if not asked and sites.enabled():
+        raise ForbiddenError("Open the preview from your school's own address.")
 
 
 async def _school_facts(db: AsyncSession, school_id: str) -> dict:
@@ -1171,12 +1230,14 @@ async def _school_name(db: AsyncSession, school_id: str) -> str:
 async def preview_site(
     token: str,
     template: str | None = None,
+    site: str | None = None,
     db: AsyncSession = Depends(get_public_db, scope="function"),
 ) -> PublicSiteOut:
     """Draft site chrome. ``template`` overrides the saved choice for this render
     only — that is what lets the gallery show a template before committing to it.
+    ``site`` is the school address the renderer is serving it on.
     """
-    school_id = _school_from_preview_token(token)
+    school_id = _school_from_preview_token(token, site=site)
     name = await _school_name(db, school_id)
     settings_row = (await db.execute(
         select(SiteSettings).where(SiteSettings.school_id == school_id)
@@ -1232,10 +1293,11 @@ async def preview_site(
 async def preview_page(
     token: str,
     path: str = "",
+    site: str | None = None,
     db: AsyncSession = Depends(get_public_db, scope="function"),
 ) -> PublicPageOut:
-    """One page from the draft."""
-    school_id = _school_from_preview_token(token)
+    """One page from the draft, on the school's own address (``site``)."""
+    school_id = _school_from_preview_token(token, site=site)
     paths = await _page_paths(db, school_id)
     wanted = path.strip("/").lower()
     # Needed only to layer the template's banner copy under the page's hero

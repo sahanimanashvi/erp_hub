@@ -161,9 +161,10 @@ export function getSite(slug: string): Promise<Site | null> {
  */
 export async function getPreviewSiteResult(
   token: string,
-  template?: string,
+  template: string | undefined,
+  address: string | null,
 ): Promise<{ site: Site | null; reason: "rejected" | "unreachable" }> {
-  const qs = template ? `?template=${encodeURIComponent(template)}` : "";
+  const qs = previewQuery({ template, site: address });
   const url = `${GATEWAY_URL}/api/erp/site/preview/${encodeURIComponent(token)}${qs}`;
   try {
     const res = await fetch(url, { cache: "no-store" });
@@ -174,11 +175,30 @@ export async function getPreviewSiteResult(
   }
 }
 
-export function getPreviewPage(token: string, path: string): Promise<Page | null> {
-  const qs = new URLSearchParams({ path });
+export function getPreviewPage(
+  token: string,
+  path: string,
+  address: string | null,
+): Promise<Page | null> {
+  const qs = previewQuery({ path, site: address });
   return get<Page>(
-    `${GATEWAY_URL}/api/erp/site/preview/${encodeURIComponent(token)}/page?${qs}`,
+    `${GATEWAY_URL}/api/erp/site/preview/${encodeURIComponent(token)}/page${qs}`,
   );
+}
+
+/**
+ * The preview reads' query. `site` is the school whose address this request
+ * came in on (`resolveSlug`), and the backend refuses a preview token of any
+ * other school for it: a draft runs its own script, and must only ever do so
+ * on its own school's origin. Left out when this is not a school's address.
+ */
+function previewQuery(params: { template?: string; path?: string; site: string | null }): string {
+  const qs = new URLSearchParams();
+  if (params.template) qs.set("template", params.template);
+  if (params.path !== undefined) qs.set("path", params.path);
+  if (params.site) qs.set("site", params.site);
+  const s = qs.toString();
+  return s ? `?${s}` : "";
 }
 
 export type School = { name: string; slug: string; status: string };

@@ -41,6 +41,20 @@ _SENSITIVE_PREFIXES: tuple[tuple[str, Permission], ...] = (
     ("fin-", Permission.FEE_MANAGE),    # vouchers, heads, accounts, transfers
 )
 
+# Writing them needs the office they belong to as well as ERP_MANAGE. Every
+# office module a designation can tick adds ERP_MANAGE (Transport, Operations,
+# Configuration...; skolar_common/module_access.py), and the read rule above
+# was the only one: a transport clerk could create or rewrite salary
+# structures and salary payments, or a finance account (which syncs into the
+# ledger), and PATCH answered with the whole stored record. The pay records
+# are the HR office's (the Employee module grants HR_READ + STAFF_WRITE), the
+# finance records the fee office's (FEE_MANAGE).
+_SENSITIVE_WRITES: tuple[tuple[str, tuple[Permission, ...]], ...] = (
+    ("hr-", (Permission.HR_READ, Permission.STAFF_WRITE)),
+    ("pay-scales", (Permission.HR_READ, Permission.STAFF_WRITE)),
+    ("fin-", (Permission.FEE_MANAGE,)),
+)
+
 
 # Product Inventory keeps its stock book in this store: a product's opening
 # quantity on an `inv-product` row, and every receipt and issue as an
@@ -318,6 +332,9 @@ def _writes_as_admin(principal: Principal, module: str) -> bool:
     """Assert the caller may write this module. True when they write with
     ERP_MANAGE (any row), False when they write as a teacher (their own only).
     """
+    for prefix, perms in _SENSITIVE_WRITES:
+        if _norm(module).startswith(prefix) and not all(principal.has(p) for p in perms):
+            raise ForbiddenError("These records can only be changed by the school office they belong to")
     if principal.has(Permission.ERP_MANAGE):
         return True
     if _norm(module) in _TEACHING_MODULES and principal.has(Permission.LMS_MANAGE):

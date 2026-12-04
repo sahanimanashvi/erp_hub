@@ -1,3 +1,4 @@
+import { styleText } from "@/lib/escape";
 import type { Site } from "@/lib/site";
 
 /**
@@ -53,9 +54,11 @@ export function SiteNotice({
 
   return (
     <>
-      {/* The school's own stylesheet, so this is their site rather than ours. */}
+      {/* The school's own stylesheet, so this is their site rather than ours.
+          styleText: it must not be able to end its <style> and carry on as
+          markup (lib/escape.ts). */}
       {site.custom_css ? (
-        <style dangerouslySetInnerHTML={{ __html: site.custom_css }} />
+        <style dangerouslySetInnerHTML={{ __html: styleText(site.custom_css) }} />
       ) : null}
 
       {/* Self-contained styling: the school's stylesheet knows nothing about

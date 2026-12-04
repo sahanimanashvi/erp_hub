@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
-from skolar_common.exceptions import NotFoundError
+from skolar_common.exceptions import ForbiddenError, NotFoundError
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Permission, Principal
 from sqlalchemy import func, select, update
@@ -104,6 +104,10 @@ async def register_device(
     """Attach this handset's push token to the signed-in user."""
     from skolar_common import push
 
+    # Not from a "Log in as" session: the principal's handset would go on
+    # receiving the teacher's notifications long after the 30 minutes are up.
+    if getattr(principal, "impersonator", None):
+        raise ForbiddenError("A handset can't be registered while logged in as someone else.")
     await push.register(
         db,
         token=body.token,

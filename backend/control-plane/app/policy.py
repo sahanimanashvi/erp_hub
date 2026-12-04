@@ -18,11 +18,32 @@ from skolar_common.modules import MODULE_KEYS  # noqa: E402
 _BLOCKING_SUBSCRIPTION = frozenset({"cancelled", "expired"})
 _BLOCKING_STATUS = frozenset({"suspended", "archived"})
 
+# A plan's token allowances. They used to default to 0, which meant "no cap":
+# every plan nobody had set a number on, the three seeded plans included, gave
+# its schools unmetered AI, and a plan saved with the field left empty did the
+# same. A plan now starts with these, and "no limit" is a choice the super
+# admin makes on purpose, stored as NO_LIMIT (migration 0005 moved the old 0s
+# onto the defaults).
+#
+# 5M tokens a month is roughly 700-1,600 assistant chats (3,000-7,000 tokens
+# each, measured; see ai-service app/trial.py). 200k a person is 30-60 chats,
+# a fair share of the school's month for one person.
+DEFAULT_MONTHLY_TOKENS = 5_000_000
+DEFAULT_USER_MONTHLY_TOKENS = 200_000
+NO_LIMIT = -1
+# Marking is billed to the teacher who set the task (the ERP marks each
+# hand-in under their name), but it is the whole class's work: a class's
+# hand-ins would spend one teacher's personal allowance in a week. So it is
+# held to the school's allowance only, never to a person's.
+CLASS_WORK_GROUP = "grading"
+
 
 @dataclass(frozen=True)
 class Policy:
     enabled: bool
     features: list[str]  # empty = every feature
+    # The effective caps, as pushed to the school's server and checked by the
+    # gateway: 0 = no cap here, whatever marker the plan stores (see pick()).
     monthly_tokens: int  # per school; 0 = no cap
     user_monthly_tokens: int  # per person; 0 = no cap
     trial_chats: int
@@ -64,15 +85,27 @@ def effective(*, plan, school, today: date | None = None) -> Policy:
     elif school.period_end is not None and school.period_end < today:
         enabled, reason = False, f"The school's subscription ended on {school.period_end:%d %b %Y}."
 
-    def pick(override, base):
-        return int(base or 0) if override is None else int(override)
+    def pick(override, base, default):
+        """The cap in force, 0 meaning none. A school's override wins (0 or
+        NO_LIMIT there is the console's "No limit", picked on purpose); a plan
+        says no limit only with NO_LIMIT, and a plan row still holding 0 or
+        nothing gets the default rather than unmetered AI."""
+        if override is not None:
+            return max(int(override), 0)
+        if base is None or int(base) == 0:
+            return default
+        return max(int(base), 0)
 
     return Policy(
         enabled=bool(enabled),
         features=list(plan.ai_features or []),
-        monthly_tokens=pick(school.ai_monthly_tokens_override, plan.ai_monthly_tokens),
+        monthly_tokens=pick(
+            school.ai_monthly_tokens_override, plan.ai_monthly_tokens, DEFAULT_MONTHLY_TOKENS
+        ),
         user_monthly_tokens=pick(
-            school.ai_user_monthly_tokens_override, plan.ai_user_monthly_tokens
+            school.ai_user_monthly_tokens_override,
+            plan.ai_user_monthly_tokens,
+            DEFAULT_USER_MONTHLY_TOKENS,
         ),
         trial_chats=int(plan.ai_trial_chats or 0),
         plan=plan.code,
@@ -115,7 +148,11 @@ def refusal(
                 "or your administrator can raise it."
             ),
         )
-    if policy.user_monthly_tokens and user_used >= policy.user_monthly_tokens:
+    if (
+        policy.user_monthly_tokens
+        and group != CLASS_WORK_GROUP
+        and user_used >= policy.user_monthly_tokens
+    ):
         return (
             429,
             "ai_user_token_limit",
@@ -130,7 +167,11 @@ def cost_micros(tokens_in: int, tokens_out: int, input_per_m, output_per_m) -> i
 
 
 __all__ = [
+    "DEFAULT_MONTHLY_TOKENS",
+    "DEFAULT_USER_MONTHLY_TOKENS",
+    "CLASS_WORK_GROUP",
     "FEATURE_GROUPS",
+    "NO_LIMIT",
     "Policy",
     "cost_micros",
     "effective",

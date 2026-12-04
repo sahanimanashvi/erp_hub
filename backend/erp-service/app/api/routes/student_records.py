@@ -3,10 +3,13 @@ achievements, behaviour, discipline, medical-room, healthcare and co-curricular.
 Records are filtered by ``kind``; each carries a student, a title, an optional
 category/points, a date and a note.
 
-Who may see what: staff holding ``student:read`` read every kind; only
-``student:write`` holders record, edit or delete. A student reads their own
-achievements, a parent their own child's — never medical, discipline or
-behaviour notes, and never another child's.
+Who may see what: staff holding ``student:read`` read achievements, activities,
+behaviour and discipline, a teacher only for the sections they teach; the
+medical and healthcare kinds need ``student:write`` (the principal, the office,
+or an employee granted the Health module). Only ``student:write`` holders
+record, edit or delete. A student reads their own achievements, a parent their
+own child's — never medical, discipline or behaviour notes, and never another
+child's.
 
 A record is of something that has happened, so its date is never later than
 today on the school's clock. A record may list papers that go with it (a doctor's
@@ -22,6 +25,8 @@ from datetime import date
 from fastapi import APIRouter, Depends, Query, status
 from skolar_common.exceptions import ForbiddenError, NotFoundError, ValidationError
 from skolar_common.rbac import Permission, Principal, Role
+from skolar_common.teacher_scope import assert_student_in_scope, my_section_ids
+from sqlalchemy import false as sa_false
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +43,11 @@ _KINDS = {"achievement", "behaviour", "discipline", "medical", "healthcare", "ac
 
 # The one kind a family may read: the awards the school chose to record.
 _FAMILY_KINDS = {"achievement"}
+
+# A child's health: the medical room's visits and the healthcare register.
+# STUDENT_READ, which every teacher and staff login holds, opened them for the
+# whole school; they need STUDENT_WRITE, the same as recording them.
+_HEALTH_KINDS = {"medical", "healthcare"}
 
 _records_write = require(Permission.STUDENT_WRITE)
 
@@ -108,13 +118,24 @@ async def list_records(
             student_id = next(iter(own))
         if student_id is None or str(student_id) not in own:
             raise ForbiddenError("Not allowed to read these records")
+    elif kind in _HEALTH_KINDS and not principal.has(Permission.STUDENT_WRITE):
+        raise ForbiddenError("Health records are kept by the office.")
     stmt = (
         select(StudentRecordEntry, Student.first_name, Student.last_name)
         .join(Student, Student.id == StudentRecordEntry.student_id, isouter=True)
         .where(StudentRecordEntry.kind == kind)
     )
     if student_id:
+        # A teacher reads the records of their own pupils (the student page's rule).
+        if principal.has(Permission.STUDENT_READ):
+            await assert_student_in_scope(student_id, principal, db)
         stmt = stmt.where(StudentRecordEntry.student_id == student_id)
+    else:
+        # ...and a school-wide list narrows to the sections they teach: it
+        # returned every child's discipline and behaviour notes.
+        mine = await my_section_ids(principal, db)
+        if mine is not None:
+            stmt = stmt.where(Student.section_id.in_(mine) if mine else sa_false())
     stmt = stmt.order_by(StudentRecordEntry.occurred_on.desc(), StudentRecordEntry.created_at.desc())
     out: list[StudentRecordOut] = []
     for rec, first, last in (await db.execute(stmt)).all():

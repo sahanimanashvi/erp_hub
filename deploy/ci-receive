@@ -1,26 +1,39 @@
 #!/usr/bin/env bash
-# The one thing GitHub's deploy key may do on this server: take the new code
-# and update Skolar ERP with it. Installed as the key's forced command, so the
-# key opens no shell and can reach nothing else (not XenoHR, not sudo):
+# The one thing GitHub's deploy key may do on this server: update Skolar ERP to
+# the code on main. Installed as the key's forced command, so the key opens no
+# shell and can reach nothing else (not XenoHR, not sudo):
 #
 #   ~skolar/.ssh/authorized_keys:
 #     command="/home/skolar/skolar-erp/ci-receive",restrict ssh-ed25519 AAAA… github-deploy
 #
 # GitHub Actions (.github/workflows/ci.yml, job "deploy") runs
-#   ssh skolar@<server> deploy <commit> < skolar-erp.tgz   (a git archive of main)
-# This saves the archive, runs `erp update` (backup first, previous code kept
-# as app.prev), waits for the backend and website to report healthy, and goes
-# back to the previous code if they do not. Exit status = the deploy's result.
+#   ssh skolar@<server> deploy <commit>
+# The code is NOT taken from GitHub Actions. On a private repository on GitHub's
+# Free plan, the deploy key's secrets reach every branch's workflow: anyone who
+# can push a branch could edit ci.yml there and send this server any code they
+# liked (an update installs the new code's own erp and ci-receive, so it would
+# also own every deploy after it). So this server fetches main itself, from
+# GitHub, with a read-only deploy key of its own (src.git, see deploy/README.md),
+# refuses a commit that is not on main, and deploys main's newest commit.
+# Anything sent on stdin (workflows used to send the code) is read and dropped.
+#
+# Then: `erp update` (backup first, previous code kept as app.prev), wait for the
+# backend and website to report healthy, and go back to the previous code if they
+# do not. Exit status = the deploy's result.
 set -euo pipefail
 ROOT=/home/skolar/skolar-erp
 cd "$ROOT"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DOCKER_HOST="${DOCKER_HOST:-unix://$XDG_RUNTIME_DIR/docker.sock}"
 
-# "deploy <commit>": the commit is only recorded (DEPLOYED, logs), never run.
+# "deploy <commit>": the commit names what the caller saw on main. It is only
+# checked against main and recorded, never run.
 read -r verb commit extra <<<"${SSH_ORIGINAL_COMMAND:-}"
-[ "$verb" = deploy ] && [ -z "${extra:-}" ] && [[ "${commit:-}" =~ ^([0-9a-f]{40})?$ ]] \
-  || { echo "this key can only run: deploy [<commit sha>]" >&2; exit 2; }
+[ "$verb" = deploy ] && [ -z "${extra:-}" ] && [[ "${commit:-}" =~ ^[0-9a-f]{40}$ ]] \
+  || { echo "this key can only run: deploy <commit sha>" >&2; exit 2; }
+# Whatever arrives on stdin is not used (see above). Read it, so a caller still
+# sending it is not cut off mid-write, but keep none of it.
+head -c 300000000 >/dev/null || true
 
 mkdir -p logs
 exec 9>logs/ci-deploy.lock
@@ -30,12 +43,21 @@ log="logs/ci-deploy-$(date -u +%Y%m%d-%H%M%S).log"
 exec > >(tee -a "$log") 2>&1
 find logs -name 'ci-deploy-*.log' -mtime +30 -delete
 
+SRC="$ROOT/src.git"
+[ -d "$SRC" ] || { echo "no $SRC: set up the read-only GitHub mirror first (deploy/README.md)" >&2; exit 1; }
+git --git-dir="$SRC" fetch --quiet --no-tags origin +refs/heads/main:refs/heads/main
+tip="$(git --git-dir="$SRC" rev-parse --verify 'main^{commit}')"
+# On main, or nothing: a branch's workflow can name only what main already has.
+if ! git --git-dir="$SRC" merge-base --is-ancestor "$commit" "$tip" 2>/dev/null; then
+  echo "$commit is not on main; nothing deployed" >&2
+  exit 1
+fi
+# main's newest commit, not necessarily the one named: an older run (or a branch
+# naming an old main commit) must not take the server back to older code.
 tarball="$(mktemp /tmp/skolar-erp-ci.XXXXXX.tgz)"
 trap 'rm -f "$tarball"' EXIT
-# The code is a few MB; 300 MB is far past anything real.
-head -c 300000000 > "$tarball"
-gzip -t "$tarball" || { echo "not a gzip archive" >&2; exit 1; }
-tar -tzf "$tarball" deploy/compose.yaml >/dev/null || { echo "not a Skolar ERP archive" >&2; exit 1; }
+git --git-dir="$SRC" archive --format=tar.gz -o "$tarball" "$tip"
+tar -tzf "$tarball" deploy/compose.yaml >/dev/null || { echo "main has no deploy/compose.yaml" >&2; exit 1; }
 
 healthy() {
   # Both long-running services with a health check, healthy within ~4 minutes.
@@ -48,12 +70,12 @@ healthy() {
   return 1
 }
 
-echo "== update $(date -u +%FT%TZ) commit ${commit:-unknown}"
+echo "== update $(date -u +%FT%TZ) main $tip (asked for $commit)"
 running="$(stat -c %i app)"    # the code folder now running, to tell if update swapped it
 if ./erp update "$tarball" && healthy; then
   # Which commit is live, and when it went in (`cat ~/skolar-erp/DEPLOYED`).
-  printf '%s %s\n' "${commit:-unknown}" "$(date -u +%FT%TZ)" > DEPLOYED
-  echo "== deployed ${commit:-unknown}"
+  printf '%s %s\n' "$tip" "$(date -u +%FT%TZ)" > DEPLOYED
+  echo "== deployed $tip"
   exit 0
 fi
 

@@ -58,6 +58,10 @@ async def test_tied_session_cannot_enter_another_school(schools, memberships):
     assert "bnd" not in _claims(token)
 
 
+async def _none_elsewhere() -> int:
+    return 0
+
+
 async def test_log_in_as_carries_the_tie(schools, memberships):
     gv, _, principal_id = await _two_schools(schools, memberships)
     teacher_id = str(uuid.uuid4())
@@ -68,8 +72,10 @@ async def test_log_in_as_carries_the_tie(schools, memberships):
         actor_user_id=principal_id, actor_role=Role.PRINCIPAL, actor_email="p@gv.edu",
         school_id=str(gv.id), target_user_id=teacher_id,
         target_user={"id": teacher_id, "email": "t@gv.edu", "full_name": "T",
-                     "is_active": True, "is_superadmin": False},
+                     "is_active": True, "is_superadmin": False,
+                     "managed_by_school_id": str(gv.id)},
         schools=schools, tie={"bnd": str(gv.id), "site": "green-valley"},
+        other_schools=_none_elsewhere,
     )
     claims = _claims(token)
     assert claims["sub"] == teacher_id and claims["site"] == "green-valley"

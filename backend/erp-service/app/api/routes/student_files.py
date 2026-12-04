@@ -29,6 +29,7 @@ from skolar_common.audit import record_audit
 from skolar_common.exceptions import NotFoundError, ValidationError
 from skolar_common.rbac import Permission, Principal
 from skolar_common.storage import read_stored, store_upload
+from skolar_common.teacher_scope import assert_section_in_scope, assert_student_in_scope, my_section_ids
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +43,14 @@ router = APIRouter(prefix="/api/erp", tags=["student-files"])
 
 _view = require(Permission.STUDENT_READ)
 _edit = require(Permission.STUDENT_WRITE)
+# The files themselves (Aadhaar, birth, caste and income certificates, parents'
+# ID scans) and the school-wide register of who has which are the office's:
+# STUDENT_WRITE, the admission desk and the principal. They were STUDENT_READ,
+# which every teacher and staff login holds, and no teacher screen opens them.
+_office = require(Permission.STUDENT_WRITE)
+# Fee dues are the finance office's. Promote Students reads them to warn about
+# unpaid fees and carries on without them; no teacher screen asks.
+_fees = require(Permission.FEE_MANAGE)
 
 DOC_TYPES = {
     "birth_certificate": "Birth certificate", "transfer_certificate": "Transfer certificate", "aadhaar": "Aadhaar card",
@@ -125,8 +134,11 @@ async def doc_types(_: Principal = Depends(_view)) -> list[dict]:
 
 
 @router.get("/students/{student_id}/documents")
-async def list_documents(student_id: str, archived: bool = False, _: Principal = Depends(_view),
+async def list_documents(student_id: str, archived: bool = False, principal: Principal = Depends(_view),
                          db: AsyncSession = Depends(get_tenant_db, scope="function")) -> list[dict]:
+    # A teacher lists the files of their own pupils only (the student page's
+    # own rule); this answered for any student id in the school.
+    await assert_student_in_scope(student_id, principal, db)
     return await _documents(db, student_id, archived=archived)
 
 
@@ -201,7 +213,16 @@ async def _file(db: AsyncSession, doc_id: str, student_id: str | None = None) ->
 
 
 @router.get("/student-documents/{doc_id}/file")
-async def document_file(doc_id: str, _: Principal = Depends(_view), db: AsyncSession = Depends(get_tenant_db, scope="function")) -> dict:
+async def document_file(doc_id: str, principal: Principal = Depends(_office),
+                        db: AsyncSession = Depends(get_tenant_db, scope="function")) -> dict:
+    # The document's student decides the scope: a teacher holding an office
+    # grant still opens only their own pupils' files.
+    owner = (await db.execute(text(
+        "SELECT student_id::text AS student_id FROM student_documents WHERE id = CAST(:i AS uuid)"
+    ), {"i": doc_id})).first()
+    if owner is None:
+        raise NotFoundError("Document not found")
+    await assert_student_in_scope(owner.student_id, principal, db)
     return await _file(db, doc_id)
 
 
@@ -209,13 +230,18 @@ async def document_file(doc_id: str, _: Principal = Depends(_view), db: AsyncSes
 async def document_register(
     doc_type: str = Query(...),
     section_id: str | None = None,
-    _: Principal = Depends(_view),
+    principal: Principal = Depends(_office),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> dict:
     """For one kind of document, every active student (of a section, or the school) and
     whether it is on file: verified, waiting to be checked, rejected, expired, or missing."""
     if doc_type not in DOC_TYPES:
         raise ValidationError("Choose the kind of document")
+    # The office reads the whole school; a teacher (with an office grant) one
+    # class they teach at a time.
+    if section_id is None and await my_section_ids(principal, db) is not None:
+        raise ValidationError("Choose one of your classes")
+    await assert_section_in_scope(section_id, principal, db)
     rows = (await db.execute(text(
         "SELECT s.id::text AS id, s.first_name, s.last_name, s.admission_no, c.name AS class_name, sec.name AS section_name, "
         "  (SELECT d.status FROM student_documents d WHERE d.student_id = s.id AND d.doc_type = :t AND d.status <> 'archived' "
@@ -339,7 +365,10 @@ async def _portfolio(db: AsyncSession, student_id: str, *, published_only: bool)
 
 
 @router.get("/students/{student_id}/portfolio")
-async def portfolio(student_id: str, _: Principal = Depends(_view), db: AsyncSession = Depends(get_tenant_db, scope="function")) -> dict:
+async def portfolio(student_id: str, principal: Principal = Depends(_view),
+                    db: AsyncSession = Depends(get_tenant_db, scope="function")) -> dict:
+    # Unpublished marks, ratings and records of one child: a teacher's own pupils only.
+    await assert_student_in_scope(student_id, principal, db)
     return await _portfolio(db, student_id, published_only=False)
 
 
@@ -356,7 +385,7 @@ async def child_portfolio(child_id: str, principal: Principal = Depends(current_
 async def students_fee_dues(
     academic_year_id: str,
     section_id: str | None = None,
-    _: Principal = Depends(_view),
+    _: Principal = Depends(_fees),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> dict:
     ids = [r[0] for r in (await db.execute(text(

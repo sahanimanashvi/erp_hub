@@ -125,7 +125,8 @@ class _SaveDb:
 
 def _save(staff, body: dict):
     db = _SaveDb(staff)
-    out = asyncio.run(pf.save_details(str(staff.id), pf.DetailsIn.model_validate(body), _=None, db=db))
+    office = Principal(user_id=str(uuid.uuid4()), school_id=str(uuid.uuid4()), role=Role.HR)
+    out = asyncio.run(pf.save_details(str(staff.id), pf.DetailsIn.model_validate(body), principal=office, db=db))
     return out, db
 
 

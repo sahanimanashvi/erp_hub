@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import RefreshToken, User
@@ -51,6 +51,24 @@ class UserRepository:
         user.hashed_password = hashed_password
         self.session.add(user)
         await self.session.flush()
+
+    async def claim_totp_step(self, user: User, step: int) -> bool:
+        """Record ``step`` as the last authenticator code accepted, unless another
+        sign-in has recorded it (or a later one) since this one read the row.
+
+        One compare-and-set UPDATE. Two requests carrying the same code both
+        read the old ``totp_last_step``, and setting the attribute let both
+        through: one code opened two sessions. Postgres re-checks the WHERE
+        against the row the first request wrote, so the second updates nothing
+        and gets False. The loaded ``user`` is updated in place.
+        """
+        res = await self.session.execute(
+            update(User)
+            .where(User.id == user.id,
+                   or_(User.totp_last_step.is_(None), User.totp_last_step < step))
+            .values(totp_last_step=step)
+        )
+        return res.rowcount == 1
 
     async def set_email(self, user: User, email: str) -> None:
         user.email = email.strip().lower()

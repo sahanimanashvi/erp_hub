@@ -8,6 +8,7 @@ from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Permission, Principal
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api import ratelimit
 from app.api.deps import (
     active_school_id, get_governor, get_provider, get_tenant_db, require,
 )
@@ -31,7 +32,7 @@ _tutor = require(Permission.AI_TUTOR)
 _settings = get_settings()
 
 
-@router.post("/tutor/ask", response_model=TutorAnswer)
+@router.post("/tutor/ask", response_model=TutorAnswer, dependencies=[Depends(ratelimit.tutor)])
 async def ask(
     body: TutorAsk,
     principal: Principal = Depends(_tutor),

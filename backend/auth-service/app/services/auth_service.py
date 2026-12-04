@@ -149,14 +149,25 @@ class AuthService:
         return user, access, refresh
 
     async def change_password(self, *, user: User, current: str, new: str) -> None:
-        if user.hashed_password and not verify_password(current, user.hashed_password):
+        # A login with no password yet (Google or Microsoft sign-in) used to get
+        # one here from any access token, with no current password to check:
+        # whoever held a token for it, a stolen one or a principal's "Log in as"
+        # session, could set one and keep the account. The first password comes
+        # from a reset link mailed to the login's own address instead.
+        if not user.hashed_password:
+            raise ForbiddenError(
+                "This account has no password yet. Use 'Forgot password' on the "
+                "sign-in page to set one."
+            )
+        if not verify_password(current, user.hashed_password):
             raise UnauthorizedError("Current password is incorrect")
         user.hashed_password = hash_password(new)
-        # Force re-login everywhere after a password change.
-        await self.tokens.refresh_repo.revoke_all_for_user(user.id)
+        # Force re-login everywhere after a password change: no refresh token
+        # renews, and no access token already out is accepted any more.
+        await self.tokens.end_all_sessions(user.id)
 
     async def reset_password(self, *, user: User, new: str) -> None:
         """Set a password from a verified reset link (the link stood in for the
         current password) and sign the account out everywhere."""
         user.hashed_password = hash_password(new)
-        await self.tokens.refresh_repo.revoke_all_for_user(user.id)
+        await self.tokens.end_all_sessions(user.id)

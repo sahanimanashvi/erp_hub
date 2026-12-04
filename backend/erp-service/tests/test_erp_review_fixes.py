@@ -83,10 +83,13 @@ async def test_s1_parent_of_two_must_name_the_child():
 
 
 async def test_s1_school_wide_list_needs_student_read():
-    # A teacher (student:read) may list every kind school-wide; an accountant-less
-    # custom check is not needed — the permission decides.
+    # The principal lists any kind school-wide. A teacher no longer reads medical
+    # notes at all (they need student:write), and their other lists are held to
+    # their own sections: test_security_student_data_scope.py.
     db = FakeDB([])
-    assert await sr.list_records(kind="medical", student_id=None, principal=_p(Role.TEACHER), db=db) == []
+    assert await sr.list_records(kind="medical", student_id=None, principal=_p(Role.PRINCIPAL), db=db) == []
+    with pytest.raises(ForbiddenError):
+        await sr.list_records(kind="medical", student_id=None, principal=_p(Role.TEACHER), db=db)
 
 
 def test_s1_writes_need_student_write():
@@ -105,15 +108,17 @@ def test_s2_parent_holds_no_erp_read():
     assert not _p(Role.PARENT).has(Permission.ERP_READ)
 
 
-def test_s2_guardian_directory_needs_erp_read():
+def test_s2_guardian_directory_needs_erp_manage():
+    # ERP_MANAGE since the security review: ERP_READ kept parents out but let
+    # every teacher list every family's login (test_security_parent_logins_list).
     from skolar_common.rbac import Permission
 
     from app.api.routes import parent_logins
 
     route = next(r for r in parent_logins.router.routes if r.path == "/api/erp/parent-logins" and "GET" in r.methods)
-    dep = next(d.call for d in route.dependant.dependencies if d.call is parent_logins._read)
+    dep = next(d.call for d in route.dependant.dependencies if d.call is parent_logins._manage)
     perms = next(c.cell_contents for c in dep.__closure__ if isinstance(c.cell_contents, tuple))
-    assert perms == (Permission.ERP_READ,)
+    assert perms == (Permission.ERP_MANAGE,)
 
 
 # --- S6: pay and leave documents stay with the office ----------------------

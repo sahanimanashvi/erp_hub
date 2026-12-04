@@ -16,9 +16,10 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from skolar_common.audit import record_audit
 from skolar_common.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
 from skolar_common.notify import notify_users
-from skolar_common.rbac import Permission, Principal
+from skolar_common.rbac import Permission, Principal, Role
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -457,6 +458,14 @@ async def decide_leave(
     row = await repo.get(leave_id)
     if row is None:
         raise NotFoundError("Leave request not found")
+    # Nobody decides their own leave. The HR office could record leave for
+    # themselves (back-dated, with Record past leave) and approve it, which
+    # turns days marked absent into paid leave on their payslip (_lop_days).
+    # A small school's principal may: there is nobody above them to ask.
+    if principal.role not in (Role.PRINCIPAL, Role.SUPERADMIN):
+        mine = await _my_staff(principal, db)
+        if mine is not None and str(mine.id) == str(row.staff_id):
+            raise ForbiddenError("You cannot decide your own leave. Ask the principal or another member of the office.")
     before = row.status
     await repo.update(
         row,
@@ -465,6 +474,9 @@ async def decide_leave(
         decided_at=datetime.now(timezone.utc),
     )
     if body.status != before:
+        await record_audit(db, school_id=row.school_id, actor_user_id=principal.user_id, action=f"leave.{body.status}",
+                           entity_type="leave_request", entity_id=row.id,
+                           summary=f"{row.leave_type} leave {row.from_date} to {row.to_date}: {before} -> {body.status}")
         await _notify_leave_decision(db, principal, row)
     return LeaveOut.model_validate(_ser(row))
 

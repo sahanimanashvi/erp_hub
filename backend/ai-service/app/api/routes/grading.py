@@ -9,6 +9,7 @@ from skolar_common.logging import get_logger
 from skolar_common.rbac import Permission, Principal
 
 from app import ai_context
+from app.api import ratelimit
 from app.api.deps import active_school_id, bind_caller, get_governor, get_provider, require
 from app.governor import Governor
 from app.grading import GradeResult
@@ -91,7 +92,8 @@ class GradeOut(BaseModel):
     questions: list[QuestionMarkOut] = Field(default_factory=list)
 
 
-@router.post("/grade-homework", response_model=GradeOut)
+@router.post("/grade-homework", response_model=GradeOut,
+             dependencies=[Depends(ratelimit.grading)])
 async def grade_homework(
     body: GradeRequest,
     principal: Principal = Depends(_grade),

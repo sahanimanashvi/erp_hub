@@ -134,7 +134,12 @@ async def set_publication(
     principal: Principal = Depends(_publish),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> ReportCardPublications:
-    """Release (or withdraw) one section's report cards for one term."""
+    """Release (or withdraw) one section's report cards for one term.
+
+    A teacher releases their own sections' cards only: any teacher could
+    publish or pull back the cards of every class in the school.
+    """
+    await assert_section_in_scope(section_id, principal, db)
     section = (await db.execute(
         text("SELECT id FROM sections WHERE id = :s LIMIT 1"), {"s": section_id}
     )).first()

@@ -7,11 +7,14 @@ one endpoint set:
 * the principal reads it, sees per-teacher averages, and marks each item
   reviewed or dismissed.
 
-Feedback about a named person is sensitive, so the read side needs
-COMM_ANNOUNCE (principals and above) rather than plain COMM_READ — otherwise
-every parent could read what every other parent wrote about a teacher. The
-submitter is recorded but never exposed to other parents, because only staff can
-list.
+Feedback about a named person is sensitive, so the read side is the
+principal's alone. It used to need COMM_ANNOUNCE, which every teacher holds, so
+a teacher could list what families wrote about them and about colleagues, with
+the id of each family who wrote it, and dismiss it before the principal saw it
+(the same reasoning as message_reports.py). The submitter is recorded, so the
+caller's own "mine" works, but never returned on the review side: the
+principal's screen shows only the submitter's role, and naming the author
+would discourage honesty and invite retaliation.
 """
 
 from __future__ import annotations
@@ -21,11 +24,11 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, status
 from skolar_common.exceptions import NotFoundError
 from skolar_common.pagination import Page, PaginationParams
-from skolar_common.rbac import Permission, Principal
+from skolar_common.rbac import Permission, Principal, Role
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import active_school_id, get_tenant_db, require
+from app.api.deps import active_school_id, get_tenant_db, require, require_roles
 from app.api.serialize import orm_to_dict as _ser
 from app.models import TeacherFeedback
 from app.repositories import TeacherFeedbackRepository
@@ -41,8 +44,16 @@ router = APIRouter(prefix="/api/comm", tags=["teacher-feedback"])
 
 # Submitting is open to anyone who can use messaging (parents, students).
 _submit = require(Permission.COMM_MESSAGE)
-# Reading and triaging is staff-only — see the module docstring.
-_review = require(Permission.COMM_ANNOUNCE)
+# Reading and triaging is the principal's (and the platform admin's) — see the
+# module docstring.
+_review = require_roles(Role.PRINCIPAL, Role.SUPERADMIN)
+
+
+def _reviewed(row) -> TeacherFeedbackOut:
+    """A row for the review screen: everything but who wrote it."""
+    out = TeacherFeedbackOut.model_validate(_ser(row))
+    out.submitted_by = None
+    return out
 
 
 @router.post("/teacher-feedback", response_model=TeacherFeedbackOut,
@@ -100,8 +111,7 @@ async def list_feedback(
             stmt.order_by(TeacherFeedback.created_at.desc()).limit(pg.limit).offset(pg.offset)
         )
     ).all()
-    return Page.create([TeacherFeedbackOut.model_validate(_ser(r)) for r in rows],
-                       total=total, params=pg)
+    return Page.create([_reviewed(r) for r in rows], total=total, params=pg)
 
 
 @router.get("/teacher-feedback/summary", response_model=TeacherFeedbackSummary)
@@ -154,4 +164,4 @@ async def review_feedback(
     # Record who acted and when — a review with no reviewer is not an attestation.
     row.reviewed_by = principal.user_id if body.status != "new" else None
     row.reviewed_at = datetime.now(timezone.utc) if body.status != "new" else None
-    return TeacherFeedbackOut.model_validate(_ser(row))
+    return _reviewed(row)

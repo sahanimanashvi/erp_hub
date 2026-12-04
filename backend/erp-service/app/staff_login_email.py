@@ -8,17 +8,24 @@ showed it. When the email of a staff record that is linked to a login
 through auth-service's internal ``/internal/users/change-email`` (internal
 token, like every other erp -> auth call).
 
-Moved only when the login is this record's own: it is a member of the active
-school and its address is the one the record carried (its email, login email
-or user name). A record linked to some other login is left as it was. An
-address that already belongs to another login is refused, with nothing saved.
+Moved only when the login is this record's own: the record is linked to it
+(``staff.user_id``), it is a member of the active school and its address is
+the one the record carried (its email, login email or user name). An address
+that already belongs to another login is refused, with nothing saved.
 Addresses are lowercased, as auth stores them.
 
-A record with no ``user_id`` still has a login when it was made outside Add
-Employee (Login Details > Generate new password, Members, an import): that
-login is found by the record's own address, among this school's members, as
-deleting an employee already finds it (people._purge_logins). Only one login
-may match; two is ambiguous and nothing is moved (round 6).
+Moving a login's address is taking it over: whoever controls the new address
+can use "Forgot password". So two things the move used to allow are refused:
+
+* A record with no ``user_id`` used to move whichever member login carried the
+  record's address (round 6). The office types that address, so HR could add
+  an employee with the principal's (or a colleague's) email, edit it, and own
+  that login. An unlinked record now moves nothing; its login is linked when
+  the principal issues one (Login Details).
+* A login that holds any role here besides an employee's (the principal's own
+  login, which their staff record is linked to, or a teacher who is also a
+  parent) is moved only by the principal. auth checks the same across every
+  school (``allowed_roles``).
 """
 
 from __future__ import annotations
@@ -32,6 +39,7 @@ from skolar_common.exceptions import AppError, ConflictError, ForbiddenError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.school_logins import STAFF_ROLES
 from app.settings import get_settings
 
 log = logging.getLogger("skolar.staff_login_email")
@@ -45,6 +53,9 @@ class LoginMove:
     # The school asking. auth-service moves a login only for the school that
     # issued it and while no other school uses it (auth app/login_owner.py).
     school_id: str
+    # The roles the login may hold, in any school, for auth to move it: an
+    # employee's, unless the principal asks (None: no limit).
+    allowed_roles: tuple[str, ...] | None = STAFF_ROLES
 
 
 def _clean(v) -> str:
@@ -57,16 +68,19 @@ def record_addresses(row) -> set[str]:
     return {a for a in (_clean(getattr(row, "email", None)), _clean(p.get("loginEmail")), _clean(p.get("username"))) if "@" in a}
 
 
-async def plan_login_email_change(db: AsyncSession, row, sent_email, school_id: str) -> LoginMove | None:
+async def plan_login_email_change(
+    db: AsyncSession, row, sent_email, school_id: str, *, by_principal: bool = False,
+) -> LoginMove | None:
     """The login change an email edit calls for, or None. Raises when the new
-    address belongs to another login. Run before the edit is applied: it reads
-    the record's old addresses."""
+    address belongs to another login, and (unless ``by_principal``) when the
+    login holds a role here that is not an employee's. Run before the edit is
+    applied: it reads the record's old addresses."""
     new = _clean(sent_email)
     if not new:
         return None
-    uid = str(row.user_id) if getattr(row, "user_id", None) is not None else await _login_by_address(db, row, school_id)
-    if uid is None:
+    if getattr(row, "user_id", None) is None:
         return None
+    uid = str(row.user_id)
     login = (await db.execute(
         text("SELECT email FROM users WHERE id = CAST(:u AS uuid)"), {"u": uid}
     )).first()
@@ -75,30 +89,26 @@ async def plan_login_email_change(db: AsyncSession, row, sent_email, school_id: 
     current = _clean(login[0])
     if new == current or current not in record_addresses(row):
         return None
-    member = await db.scalar(text(
-        "SELECT 1 FROM memberships WHERE user_id = CAST(:u AS uuid) AND school_id = CAST(:s AS uuid) LIMIT 1"
-    ), {"u": uid, "s": str(school_id)})
-    if not member:
+    roles = set((await db.execute(text(
+        "SELECT role FROM memberships WHERE user_id = CAST(:u AS uuid) AND school_id = CAST(:s AS uuid)"
+    ), {"u": uid, "s": str(school_id)})).scalars().all())
+    if not roles:
         return None
+    other_roles = sorted(roles - set(STAFF_ROLES))
+    if other_roles and not by_principal:
+        raise ForbiddenError(
+            f"This employee's login is also the {' and '.join(other_roles)} login here, "
+            "so only the principal can change its sign-in email."
+        )
     taken = await db.scalar(text(
         "SELECT 1 FROM users WHERE lower(email) = :e AND id <> CAST(:u AS uuid) LIMIT 1"
     ), {"e": new, "u": uid})
     if taken:
         raise ConflictError(f"{new} already belongs to another login. Use a different email.")
-    return LoginMove(user_id=uid, current=current, new=new, school_id=str(school_id))
-
-
-async def _login_by_address(db: AsyncSession, row, school_id: str) -> str | None:
-    """The login of a record that was never linked to one: the one member of
-    this school signing in with an address the record carries, else None."""
-    addresses = sorted(record_addresses(row))
-    if not addresses:
-        return None
-    found = (await db.execute(text(
-        "SELECT DISTINCT u.id::text FROM users u JOIN memberships m ON m.user_id = u.id "
-        "WHERE lower(u.email) = ANY(:e) AND m.school_id = CAST(:s AS uuid) LIMIT 2"
-    ), {"e": addresses, "s": str(school_id)})).all()
-    return str(found[0][0]) if len(found) == 1 else None
+    return LoginMove(
+        user_id=uid, current=current, new=new, school_id=str(school_id),
+        allowed_roles=None if by_principal else STAFF_ROLES,
+    )
 
 
 def apply_login_move(row, move: LoginMove) -> None:
@@ -136,6 +146,7 @@ async def move_login_email(move: LoginMove) -> None:
             json={
                 "user_id": move.user_id, "current_email": move.current, "new_email": move.new,
                 "school_id": move.school_id,
+                "allowed_roles": None if move.allowed_roles is None else list(move.allowed_roles),
             },
             headers={"X-Internal-Token": get_settings().internal_service_token},
         )

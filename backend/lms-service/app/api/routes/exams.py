@@ -23,6 +23,7 @@ from sqlalchemy import or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, current_principal, get_tenant_db, require
+from app.api.scope import assert_teaches
 from app.api.serialize import orm_to_dict as _ser
 from app.models import Exam
 from app.repositories import ExamRepository, ExamResultRepository
@@ -81,7 +82,7 @@ async def my_grades(
 @router.get("/results/by-student/{student_id}")
 async def results_by_student(
     student_id: str,
-    _: Principal = Depends(_marks),
+    principal: Principal = Depends(_marks),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[dict]:
     """Any one student's exam results, in the same shape as ``/my-grades``.
@@ -95,7 +96,11 @@ async def results_by_student(
     classmate's marksheet by passing their id. Students have /my-grades and
     parents have /children/{id}/grades, both of which resolve the subject from
     the token instead of trusting the URL.
+
+    And every teacher holds SUBMISSION_READ, school-wide, so a teacher is held
+    to the pupils of the sections they teach, as everywhere else.
     """
+    await assert_student_in_scope(student_id, principal, db)
     rows = (await db.execute(text(
         "SELECT e.title, e.exam_type, e.exam_date, e.max_marks, "
         "r.marks_obtained, r.is_absent, r.grade_letter, r.remarks, s.name AS subject "
@@ -322,9 +327,15 @@ async def list_results(
     pg: PaginationParams = Depends(),
     # Staff-only for the same reason as results_by_student: this is every
     # student's mark for the exam.
-    _: Principal = Depends(_marks),
+    principal: Principal = Depends(_marks),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> Page[ExamResultOut]:
+    # Every teacher holds SUBMISSION_READ; the sheet has to be theirs or their
+    # class's, or any teacher could read any class's marks by exam id.
+    exam = await ExamRepository(db).get(exam_id)
+    if exam is None:
+        raise NotFoundError("Exam not found")
+    await assert_teaches(exam, principal, db, what="mark sheet")
     rows, total = await ExamResultRepository(db).list_paginated(
         limit=pg.limit, offset=pg.offset, exam_id=exam_id
     )

@@ -2,9 +2,9 @@
 
 The Assignment Grades card listed only ERP homework whose teacher had typed a
 grade string. Work set on an LMS course and marked there (points out of the
-assignment's maximum, no grade string) never appeared, nor did homework the AI
-had marked that a teacher had not yet re-graded. This module puts both stores
-into one list and works out a score wherever there is a number to work from.
+assignment's maximum, no grade string) never appeared. This module puts both
+stores into one list and works out a score wherever there is a number to work
+from. Homework the AI has marked appears once a teacher approves the mark.
 
 The summary is the assignments' own average. It is not part of the exam
 Overall on the same page, which comes from formal exam marks only.
@@ -47,19 +47,17 @@ def fmt(v: float) -> str:
 
 
 def homework_item(r: Any) -> dict | None:
-    """One ERP homework hand-in, or None while nobody has marked it."""
+    """One ERP homework hand-in, or None while no teacher has marked it.
+
+    The AI's mark is not listed: it is a suggestion until a teacher approves it
+    (app/ai_grading.py), and approving it is what writes ``grade``. So
+    ``provisional`` is always False now; the field stays for the portal.
+    """
     grade = (r.grade or "").strip()
     provisional = False
-    if grade:
-        marks, out_of = score_of(grade, _num(r.max_marks))
-    elif r.ai_status == "graded" and r.ai_marks is not None:
-        # The AI's mark, until the teacher gives their own; said so on the row
-        # and left out of the average.
-        marks, out_of = _num(r.ai_marks), _num(r.ai_max_marks) or _num(r.max_marks)
-        grade = f"{fmt(marks)}/{fmt(out_of)}" if out_of else fmt(marks)
-        provisional = True
-    else:
+    if not grade:
         return None
+    marks, out_of = score_of(grade, _num(r.max_marks))
     return {
         "id": str(r.id), "source": "homework", "title": r.title, "subject": r.subject,
         "task_type": r.task_type,

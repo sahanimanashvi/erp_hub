@@ -87,8 +87,8 @@ def test_an_interrupted_pair_is_repaired_by_the_next_request():
 
 
 def test_strikes_left_without_an_expiry_do_not_lock_out_for_ever():
-    """Worse on this path than on the counter: check() raises before the route
-    reaches fail(), so nothing would ever touch the key again."""
+    """Worse on this path than on the counter: a refused attempt is all that
+    ever touches a locked key, so it must be the one that repairs it."""
     lim = FailureLimiter(scope="login", ip_failures=20, ip_seconds=300,
                          account_failures=10, account_seconds=900)
     r = FakeRedis()
@@ -96,7 +96,7 @@ def test_strikes_left_without_an_expiry_do_not_lock_out_for_ever():
     r.counts[acct_key] = 10  # at the limit, and with no expiry
 
     with pytest.raises(TooManyRequestsError):
-        asyncio.run(lim.check(_request(r), account="head@x.edu"))
+        asyncio.run(lim.attempt(_request(r), account="head@x.edu"))
 
     assert r.ttls[acct_key] == 900
 

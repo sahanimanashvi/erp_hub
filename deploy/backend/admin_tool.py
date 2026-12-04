@@ -17,14 +17,38 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 import psycopg
-from skolar_common.security import hash_password
+from skolar_common.security import SESSIONS_ENDED_TTL, hash_password, sessions_ended_key
 
 
 def _connect() -> psycopg.Connection:
     url = os.environ["OWNER_DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://")
     return psycopg.connect(url, autocommit=False)
+
+
+def _end_sessions(user_id) -> None:
+    """Refuse the account's access tokens already handed out, as well.
+
+    Revoking the refresh tokens stops renewal, but each access token already
+    out (15 minutes) stayed good: whoever had the phone kept their session that
+    long. This sets the same mark a password change in the app sets
+    (skolar_common.auth.end_sessions), which every service checks.
+    """
+    url = os.environ.get("REDIS_URL")
+    if not url:
+        print("REDIS_URL is not set: sessions already open end on their own within 15 minutes.")
+        return
+    try:
+        import redis
+
+        redis.Redis.from_url(url).set(
+            sessions_ended_key(user_id), str(int(time.time())), ex=SESSIONS_ENDED_TTL,
+        )
+    except Exception as exc:  # noqa: BLE001 — the database change has been made
+        print(f"Could not reach Redis ({exc.__class__.__name__}): sessions already open "
+              "end on their own within 15 minutes.")
 
 
 def create_superadmin() -> int:
@@ -61,6 +85,8 @@ def reset_2fa(email: str) -> int:
         if found:
             cur.execute("UPDATE refresh_tokens SET revoked = true WHERE user_id = %s", (found[0],))
         conn.commit()
+    if found:
+        _end_sessions(found[0])
     print(f"{email}: authenticator cleared; the next sign-in sets up a new one."
           if found else f"{email}: no such account.")
     return 0 if found else 1
@@ -78,6 +104,8 @@ def set_password(email: str) -> int:
         if found:
             cur.execute("UPDATE refresh_tokens SET revoked = true WHERE user_id = %s", (found[0],))
         conn.commit()
+    if found:
+        _end_sessions(found[0])
     print(f"{email}: password changed, sessions signed out." if found else f"{email}: no such account.")
     return 0 if found else 1
 

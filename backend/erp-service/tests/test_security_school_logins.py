@@ -162,14 +162,18 @@ def test_the_reset_routes_reset_by_login_id_for_the_active_school(fn) -> None:
 # --- 2. a user_id from the request must be this school's member ---------------------
 
 class _MemberDb:
-    def __init__(self, member: bool) -> None:
-        self.member = member
+    """The membership lookup, then (for a member) which other record holds the login."""
+
+    def __init__(self, member: bool, linked: tuple | None = None) -> None:
+        self.member, self.linked = member, linked
         self.params: dict | None = None
 
     async def execute(self, stmt, params):
-        self.params = params
-        assert "FROM memberships" in str(stmt)
-        return SimpleNamespace(first=lambda: (1,) if self.member else None)
+        if "FROM memberships" in str(stmt):
+            self.params = params
+            return SimpleNamespace(first=lambda: (1,) if self.member else None)
+        assert "FROM staff" in str(stmt) and "FROM students" in str(stmt) and "FROM guardians" in str(stmt)
+        return SimpleNamespace(first=lambda: self.linked)
 
 
 def test_no_user_id_is_fine() -> None:
@@ -215,7 +219,7 @@ class _SqlLog:
 def test_the_purge_removes_only_this_schools_membership_and_never_a_shared_login() -> None:
     db = _SqlLog()
     uid = str(uuid.uuid4())
-    asyncio.run(people._purge_logins(db, school_id=SCHOOL_A, user_id=uid))
+    asyncio.run(people._purge_logins(db, school_id=SCHOOL_A, user_id=uid, roles=("teacher",)))
     deletes = [(sql, p) for sql, p in db.sql if sql.startswith("DELETE")]
     assert deletes, "the purge must still remove this school's access"
     for sql, p in deletes:

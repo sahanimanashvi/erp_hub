@@ -17,6 +17,7 @@ import {
 import { fileToDataUrl } from "@principal/components/PhotoPicker";
 import { useDepartmentNames, useDesignationNames } from "@principal/lib/staff-masters";
 import { useAuth } from "@principal/lib/auth";
+import { readablePassword } from "@/lib/temp-password";
 
 // Photo rules: an image (JPG/PNG/WebP…) of at most 5 MB. It is downscaled and
 // stored on the profile as a data URL (see PhotoPicker), so the cap is about
@@ -118,12 +119,12 @@ export default function AddEmployeePage() {
   const customQ = useStaffCustomFields();
   useSeedStaffCustom(customQ.data, v.custom, (next) => setV((p) => ({ ...p, custom: next })));
   const [customErrors, setCustomErrors] = useState<Record<string, string>>({});
-  // Same readable shape the server generates (Maple@4821), so a principal-set
-  // password and an auto one are indistinguishable to the employee.
+  // Same readable shape the server generates (MapleTiger#4821), so a
+  // principal-set password and an auto one are indistinguishable to the
+  // employee. From the secure random source (lib/temp-password): the old
+  // Math.random word-and-four-digits was guessable.
   function generatePassword() {
-    const words = ["Cedar", "Maple", "Willow", "Aspen", "Birch", "Cypress", "Juniper", "Laurel", "Orchid", "Sage"];
-    const pick = words[Math.floor(Math.random() * words.length)];
-    setPassword(`${pick}@${1000 + Math.floor(Math.random() * 9000)}`);
+    setPassword(readablePassword());
     setShowPw(true);
   }
   // Checks this school's own employees. A login can also belong to another school,

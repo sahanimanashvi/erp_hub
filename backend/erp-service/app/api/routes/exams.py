@@ -7,17 +7,20 @@ from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from skolar_common import system_sms
+from skolar_common.audit import record_audit
 from skolar_common.exceptions import AppError, ForbiddenError, NotFoundError
 from skolar_common.notify import notify_users, recipients_of_section
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Permission, Principal
-from skolar_common.teacher_scope import assert_section_in_scope, my_section_ids
+from skolar_common.teacher_scope import assert_section_in_scope
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, current_principal, get_tenant_db, require
 from app.api.routes.exam_papers import _cohort_exams as cohort_exams
+from app.api.routes.exam_papers import assert_class_in_scope as _assert_class_in_scope
+from app.api.routes.exam_papers import assert_exam_in_scope, family_exam_filter
 from app.api.routes.exam_papers import check_in_session, check_paper_days, has_marks
 from app.api.routes.exam_papers import stamp_published, stamp_schedule_published
 from app.school_clock import school_now
@@ -36,6 +39,12 @@ router = APIRouter(prefix="/api/erp/exams", tags=["exams"])
 
 _view = require(Permission.LMS_READ)
 _edit = require(Permission.LMS_MANAGE)
+# Releasing (or withdrawing) results is the school's decision, not one
+# teacher's: it tells every family in the cohort and locks the marks. Both ways
+# in were LMS_MANAGE, which every teacher holds, with no scope at all, so any
+# teacher could publish or pull back every result in the school. The principal
+# and the exam office (ERP_MANAGE) do it; marks lock is the same (exam_papers).
+_publish = require(Permission.ERP_MANAGE)
 
 RESULT_STATES = ["upcoming", "draft", "not_published", "published"]
 
@@ -88,27 +97,6 @@ async def _announce(db: AsyncSession, principal: Principal, row: Exam, *, kind: 
 # the Manage Exam screen's own name for them; the rest are the equivalents from
 # the longer type list the other exam screens use.
 INTERNAL_TYPES = ("internal", "unit_test", "mid_term", "practical")
-
-
-async def _assert_class_in_scope(db: AsyncSession, class_id, principal: Principal) -> None:
-    """A class-wide exam needs the caller to teach at least one of its sections.
-
-    The section-level check does not cover this shape: an exam scoped to a
-    class-year carries ``class_id`` and no ``section_id``, so it would sail past
-    a section check while covering every section of a class.
-    """
-    if class_id is None:
-        return
-    mine = await my_section_ids(principal, db)
-    if mine is None:
-        return
-    sections = {
-        str(s) for s in (await db.execute(
-            select(Section.id).where(Section.class_id == class_id)
-        )).scalars()
-    }
-    if not sections & mine:
-        raise ForbiddenError("You don't teach that class.")
 
 
 async def _cohort_size(db: AsyncSession, body: ExamCreate) -> int:
@@ -281,10 +269,14 @@ async def create_exam(
 @router.get("/summary", response_model=ExamsSummary)
 async def summary(
     section_id: str | None = Query(None),
-    _: Principal = Depends(_view),
+    principal: Principal = Depends(_view),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> ExamsSummary:
     stmt = select(Exam)
+    # A student or parent counts only their own published exams (list_exams).
+    family = await family_exam_filter(db, principal)
+    if family is not None:
+        stmt = stmt.where(family)
     if section_id:
         stmt = stmt.where(Exam.section_id == section_id)
     rows = list((await db.execute(stmt)).scalars())
@@ -408,10 +400,16 @@ async def list_exams(
     exam_term: str | None = Query(None),
     result_status: str | None = Query(None),
     q: str | None = Query(None),
-    _: Principal = Depends(_view),
+    principal: Principal = Depends(_view),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> Page[ExamOut]:
     stmt = select(Exam)
+    # Students and parents reach this with LMS_READ, and it listed every exam
+    # in the school, drafts included. They get their own sections' exams, once
+    # the schedule is out (exam_papers.family_exam_filter). Staff are unchanged.
+    family = await family_exam_filter(db, principal)
+    if family is not None:
+        stmt = stmt.where(family)
     if section_id:
         # A class-year exam applies to every section of its class, so it belongs
         # in a section's list too.
@@ -465,7 +463,7 @@ async def list_exams(
 @router.post("/publish", response_model=dict)
 async def publish_results(
     section_id: str | None = Query(None),
-    principal: Principal = Depends(_edit),
+    principal: Principal = Depends(_publish),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> dict:
     """Publish held-back results (optionally scoped to a section).
@@ -533,7 +531,7 @@ async def publish_schedule(
 @router.post("/{exam_id}/schedule/unpublish", response_model=ExamOut)
 async def unpublish_schedule(
     exam_id: str,
-    _: Principal = Depends(_edit),
+    principal: Principal = Depends(_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> ExamOut:
     """Take the datesheet back into draft. Not possible once results are out —
@@ -542,6 +540,9 @@ async def unpublish_schedule(
     row = await repo.get(exam_id)
     if row is None:
         raise NotFoundError("Exam not found")
+    # Publishing is held to the teacher's own classes; withdrawing was not, so
+    # any teacher could hide another class's datesheet from its families.
+    await assert_exam_in_scope(db, row, principal)
     if row.result_status == "published":
         raise AppError("Results for this exam are published, so its schedule can't be withdrawn.")
     if row.schedule_published_at is not None:
@@ -563,13 +564,26 @@ async def update_exam(
     row = await repo.get(exam_id)
     if row is None:
         raise NotFoundError("Exam not found")
+    sent = body.model_dump(exclude_unset=True)
+    # A teacher edits the exams of their own classes only (delete_exam's rule),
+    # and cannot move one onto a section they do not teach. This route took
+    # dates, is_enabled and section_id for any exam in the school.
+    await assert_exam_in_scope(db, row, principal)
+    if sent.get("section_id"):
+        await assert_section_in_scope(sent["section_id"], principal, db)
+    # A change of result_status is publishing or withdrawing results, which is
+    # ERP_MANAGE's (``_publish``), however it arrives.
+    if (
+        "result_status" in sent and sent["result_status"] != row.result_status
+        and not principal.has(Permission.ERP_MANAGE)
+    ):
+        raise ForbiddenError("Only the principal or the exam office can publish or withdraw results.")
     was_published = row.result_status == "published"
     if not was_published and body.result_status == "published" and not await has_marks(db, row):
         raise AppError(
             f"“{row.name}” has no marks entered yet, so there is no result to publish. "
             "Enter marks under Result Management → Add Exam Result first."
         )
-    sent = body.model_dump(exclude_unset=True)
     # Only dates the edit moves: the form sends both on every save, and an exam
     # that already overlapped another must still take a corrected name.
     if exam_dates_moved(sent, row):
@@ -601,6 +615,12 @@ async def update_exam(
         # published, which is exactly the half-applied state to avoid.
         await db.flush()
         await db.refresh(row)
+    elif was_published and row.result_status != "published":
+        # Families have already seen these results; taking them back must leave
+        # a trace of who did it and when.
+        await record_audit(db, school_id=active_school_id(principal), actor_user_id=principal.user_id,
+                           action="exam.results_unpublished", entity_type="exam", entity_id=exam_id,
+                           summary=f"Results withdrawn for {row.name}")
     await db.commit()
     return ExamOut.model_validate(_ser(row))
 

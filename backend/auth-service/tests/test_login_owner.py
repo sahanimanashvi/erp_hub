@@ -54,6 +54,8 @@ class _Repo:
 
 # login id -> number of OTHER schools it is a member of
 _OTHER: dict[str, int] = {}
+# (what, login id) for each sign-out a reset did
+_SIGNED_OUT: list[tuple[str, str]] = []
 
 
 @pytest.fixture
@@ -78,6 +80,21 @@ def env(monkeypatch):
     monkeypatch.setattr(internal, "UserRepository", _Repo)
     monkeypatch.setattr(internal, "get_session_factory", lambda: None)
     monkeypatch.setattr(login_owner, "other_school_count", _other)
+
+    class _Tokens:
+        def __init__(self, _session) -> None:
+            pass
+
+        async def revoke_all_for_user(self, user_id) -> None:
+            _SIGNED_OUT.append(("refresh tokens revoked", str(user_id)))
+
+    async def _end_sessions(_redis, user_id) -> None:
+        _SIGNED_OUT.append(("access tokens ended", str(user_id)))
+
+    _SIGNED_OUT.clear()
+    monkeypatch.setattr(internal, "RefreshTokenRepository", _Tokens)
+    monkeypatch.setattr(internal, "end_sessions", _end_sessions)
+    monkeypatch.setattr(internal, "get_redis", lambda: None)
 
     async def _no_session():
         yield None
@@ -109,6 +126,21 @@ def test_a_school_resets_a_login_it_issued(env) -> None:
     r = _reset(c, user=u["a_only"], school=SCHOOL_A)
     assert r.status_code == 200, r.text
     assert str(u["a_only"].id) in _Repo.passwords
+
+
+def test_a_reset_signs_the_login_out_everywhere(env) -> None:
+    # Whoever was signed in with the old password (or holds a token taken
+    # from it) is out at once, not when their token expires.
+    c, u = env
+    assert _reset(c, user=u["a_only"], school=SCHOOL_A).status_code == 200
+    who = str(u["a_only"].id)
+    assert _SIGNED_OUT == [("refresh tokens revoked", who), ("access tokens ended", who)]
+
+
+def test_a_refused_reset_signs_nobody_out(env) -> None:
+    c, u = env
+    assert _reset(c, user=u["b_only"], school=SCHOOL_A).status_code == 403
+    assert _SIGNED_OUT == []
 
 
 def test_a_school_cannot_reset_another_schools_login(env) -> None:

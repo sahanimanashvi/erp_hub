@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import secrets
 import uuid
 from datetime import datetime
 
@@ -11,6 +10,7 @@ from pydantic import BaseModel, EmailStr, Field
 from skolar_common.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Principal, Role
+from skolar_common.security import readable_password
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,6 +67,12 @@ async def add_member(
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> MembershipOut:
     assert_school_admin(principal, school_id)
+    # A raw login id names someone this school may never have met: any login
+    # on the platform could be pulled into the school, and a membership was
+    # all "Log in as" asked for. Only the platform may add people by id, as on
+    # the Members screen (invite_rbac_member below).
+    if body.user_id and not principal.is_superadmin:
+        raise ForbiddenError("Add people by email.")
     svc = MembershipService(
         MembershipRepository(db), SchoolRepository(db), AuthClient(get_settings())
     )
@@ -194,12 +200,14 @@ class RichMemberOut(BaseModel):
     temp_password: str | None = None
 
 
-_PW_WORDS = ["Cedar", "Maple", "Willow", "Aspen", "Birch", "Cypress", "Juniper", "Laurel", "Orchid", "Sage"]
-
-
 def _temp_password() -> str:
-    """A short, readable temporary password, e.g. 'Maple@4821'."""
-    return f"{secrets.choice(_PW_WORDS)}@{secrets.randbelow(9000) + 1000}"
+    """A readable temporary password, e.g. 'MapleTiger#4821'.
+
+    It was one of ten words and four digits ('Maple@4821'), about 16 bits:
+    a leaked hash or a patient guesser got it. Now about 31 bits from the OS
+    random source (skolar_common.security.readable_password).
+    """
+    return readable_password()
 
 
 async def _logins(db: AsyncSession, user_ids: list[uuid.UUID]) -> dict[str, dict]:

@@ -32,6 +32,10 @@ class FakeUser:
     auth_provider: str = "local"
     # The school that issued this login (app/login_owner.py); None = platform.
     managed_by_school_id: uuid.UUID | None = None
+    # Authenticator (app/services/two_factor.py).
+    totp_secret: str | None = None
+    totp_enabled_at: datetime | None = None
+    totp_last_step: int | None = None
 
 
 @dataclass
@@ -62,6 +66,15 @@ class FakeUserRepo:
         self.by_email[user.email] = user
         return user
 
+    async def claim_totp_step(self, user, step) -> bool:
+        """The compare-and-set, on the stored row (not on ``user``, which may
+        be a copy another request read earlier)."""
+        row = self.by_id[uuid.UUID(str(user.id))]
+        if row.totp_last_step is not None and row.totp_last_step >= step:
+            return False
+        row.totp_last_step = user.totp_last_step = step
+        return True
+
 
 class FakeRefreshRepo:
     def __init__(self) -> None:
@@ -86,7 +99,7 @@ class FakeRefreshRepo:
 
 
 class FakeRedis:
-    """Minimal async Redis: get/set(ex)/delete/incr/expire. No real TTL expiry."""
+    """Minimal async Redis: get/set(ex)/delete/incr/decr/expire. No real TTL expiry."""
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
@@ -103,6 +116,11 @@ class FakeRedis:
 
     async def incr(self, k):
         val = int(self.store.get(k, "0")) + 1
+        self.store[k] = str(val)
+        return val
+
+    async def decr(self, k):
+        val = int(self.store.get(k, "0")) - 1
         self.store[k] = str(val)
         return val
 

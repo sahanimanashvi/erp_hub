@@ -17,7 +17,7 @@ import {
   text,
 } from "@/lib/site";
 import { resolveTemplate } from "@/lib/templates";
-import { previewLinks } from "@/lib/templates/links";
+import { previewBase, previewLinks } from "@/lib/templates/links";
 
 /**
  * Every public URL on every school site lands here.
@@ -44,6 +44,7 @@ type Props = {
      * "/site-preview"). Passed by whoever framed it, because only they know it:
      * the rewrite is transparent from in here. Internal links are rewritten
      * onto it so a page's own nav does not escape to the framing origin.
+     * Read only through `previewBase`: anyone can write it into a link.
      */
     base?: string;
     /**
@@ -101,7 +102,17 @@ export default async function SitePage({ params, searchParams }: Props) {
 
   // ---- Preview: the draft, for the principal, before it is public ----------
   if (sp.preview) {
-    const { site, reason } = await getPreviewSiteResult(sp.preview, sp.template);
+    // Only the prefixes the portal itself sends; anything else from the query
+    // string would be written into the page's links (see previewBase).
+    const base = previewBase(sp.base);
+    // The school whose address this is. A preview runs the draft's own markup
+    // and script, and a school's address is also its portal's origin, where its
+    // members' sign-in tokens are kept — so a draft may only ever render on its
+    // own school's address. The backend refuses a token for any other school
+    // (site.py, _check_preview_address); without this, a link carrying school
+    // A's token opened at school B's address ran A's draft on B's origin.
+    const address = await resolveSlug(sp.school);
+    const { site, reason } = await getPreviewSiteResult(sp.preview, sp.template, address);
     if (!site) {
       return <PreviewExpired reason={reason} />;
     }
@@ -109,11 +120,11 @@ export default async function SitePage({ params, searchParams }: Props) {
     // has not been written yet. They are different things and the principal
     // needs them told apart, so they are kept apart rather than collapsed into
     // one empty-page placeholder the way they used to be.
-    const found = await getPreviewPage(sp.preview, path);
+    const found = await getPreviewPage(sp.preview, path, address);
     const carry = new URLSearchParams({ preview: sp.preview });
     if (sp.canvas === "1") carry.set("canvas", "1");
     if (sp.bare) carry.set("bare", sp.bare);
-    if (sp.base) carry.set("base", sp.base);
+    if (base) carry.set("base", base);
     // The gallery previews a template the school has not chosen; a link
     // followed inside that preview must stay in it, not fall back to the saved one.
     if (sp.template) carry.set("template", sp.template);
@@ -128,7 +139,7 @@ export default async function SitePage({ params, searchParams }: Props) {
           <CustomPage
             site={site}
             page={found}
-            base={sp.base ?? ""}
+            base={base}
             query={carry.toString()}
           />
           {!sp.bare && sp.canvas !== "1" && <PreviewBar template={site.template_key} />}
@@ -147,7 +158,7 @@ export default async function SitePage({ params, searchParams }: Props) {
             site={site}
             kind={found ? "unwritten" : "missing"}
             path={path}
-            base={sp.base ?? ""}
+            base={base}
             query={carry.toString()}
           />
           {!sp.bare && sp.canvas !== "1" && <PreviewBar template={site.template_key} />}
@@ -164,7 +175,7 @@ export default async function SitePage({ params, searchParams }: Props) {
       seo: {},
     };
     const Template = resolveTemplate(site.template_key);
-    const href = previewLinks(sp.base ?? "", carry.toString());
+    const href = previewLinks(base, carry.toString());
     // The editor canvas replaces the page's own section list with one held in
     // client state, so a dropped block appears immediately — no save and no
     // reload between the drop and seeing it. The template still renders its own

@@ -555,6 +555,7 @@ def test_reverting_twice_takes_the_money_off_once(monkeypatch):
                     method="cash", status="reverted", created_at=stale.created_at)
     db = LockDB(w, {Invoice: inv, Payment: fresh})
     manager = Principal(user_id=str(uuid.uuid4()), school_id=str(w.school), role=Role.ACCOUNTANT)
-    out = asyncio.run(payments.revert_payment(str(stale.id), principal=manager, db=db))
+    out = asyncio.run(payments.revert_payment(str(stale.id), payments.RevertIn(reason="Entered twice"),
+                                              principal=manager, db=db))
     assert out.status == "reverted" and inv.amount_paid == Decimal("500.00")  # the 500 receipt still counts
     assert sum("FOR UPDATE" in s for s in db.sql()) >= 2

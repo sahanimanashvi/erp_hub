@@ -19,12 +19,13 @@ from datetime import date as date_cls
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
+from skolar_common.audit import record_audit
 from skolar_common.exceptions import NotFoundError, ValidationError
 from skolar_common.rbac import Permission, Principal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_tenant_db, require
+from app.api.deps import active_school_id, get_tenant_db, require
 from app.api.routes.hr import _lop_days, _month_bounds
 from app.models import Payslip, Staff
 
@@ -115,11 +116,72 @@ async def list_details(
     return [_details(s) for s in rows]
 
 
+# The audit trail's names for the bank and statutory details.
+_DETAIL_LABELS: dict[tuple[str, str], str] = {
+    ("bank", "holder"): "account holder", ("bank", "account_no"): "account number",
+    ("bank", "ifsc"): "IFSC", ("bank", "bank_name"): "bank", ("bank", "pay_mode"): "paid by",
+    ("statutory", "pf"): "PF", ("statutory", "esi"): "ESI", ("statutory", "pt"): "PT",
+    ("statutory", "tds"): "TDS", ("statutory", "regime"): "tax regime",
+    ("statutory", "declared_80c"): "80C declared", ("statutory", "declared_other"): "other declared",
+    ("statutory", "uan"): "UAN", ("statutory", "esic_no"): "ESIC IP number", ("statutory", "pan"): "PAN",
+}
+
+
+def _masked(v) -> str:
+    """A value as the audit trail shows it: its last four characters only."""
+    if v is None or v == "":
+        return "blank"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    shown = str(v).strip()
+    return shown if len(shown) <= 4 else "••••" + shown[-4:]
+
+
+def _part(payroll, part: str) -> dict:
+    found = payroll.get(part) if isinstance(payroll, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def detail_changes(before, after) -> list[str]:
+    """What changed in the bank and statutory details between two
+    ``profile.payroll`` objects, one masked "old → new" line per field."""
+    out: list[str] = []
+    for part in ("bank", "statutory"):
+        old, new = _part(before, part), _part(after, part)
+        for k in sorted(set(old) | set(new)):
+            o, n = old.get(k), new.get(k)
+            if part == "bank" and k == "pay_mode":
+                o, n = pay_mode(old), pay_mode(new)
+            if o == n or (o in (None, "") and n in (None, "")):
+                continue
+            out.append(f"{_DETAIL_LABELS.get((part, k), f'{part} {k}')} {_masked(o)} → {_masked(n)}")
+    return out
+
+
+async def audit_detail_changes(db: AsyncSession, principal: Principal, s: Staff, before, after) -> None:
+    """Record who changed an employee's bank or statutory details, and from what.
+
+    Salary is paid to the account on file and filed under the PAN and UAN on
+    file, so changing them quietly is how a salary is diverted; neither this
+    screen nor the staff edit left any trace. Values are masked to their last
+    four characters: the audit trail is read by more people than these details.
+    Nothing is written when nothing changed.
+    """
+    changes = detail_changes(before, after)
+    if not changes:
+        return
+    await record_audit(
+        db, school_id=active_school_id(principal), actor_user_id=principal.user_id,
+        action="staff.payroll_details", entity_type="staff", entity_id=s.id,
+        summary=f"Bank / statutory details of {_name(s)} ({s.employee_no}) changed: " + "; ".join(changes),
+    )
+
+
 @router.patch("/details/{staff_id}")
 async def save_details(
     staff_id: str,
     body: DetailsIn,
-    _: Principal = Depends(_edit),
+    principal: Principal = Depends(_edit),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> dict:
     s = (await db.execute(select(Staff).where(Staff.id == staff_id))).scalar_one_or_none()
@@ -157,6 +219,7 @@ async def save_details(
     profile["payroll"] = payroll
     s.profile = profile
     await db.flush()
+    await audit_detail_changes(db, principal, s, before, payroll)
     return _details(s)
 
 

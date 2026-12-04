@@ -6,9 +6,14 @@ watch that — so the row is written first with ``ai_status='pending'`` and the
 grading happens behind it. If the process dies mid-mark the row stays pending
 rather than silently looking ungraded, and the teacher can re-run it.
 
-The mark it writes is the AI's, held in the ``ai_*`` columns. It is copied into
-the student-visible ``grade`` only while no teacher has reviewed the work — the
-moment a teacher marks it, theirs wins and is never overwritten from here.
+The mark it writes is the AI's, held in the ``ai_*`` columns, and it is only a
+suggestion: the teacher approves it or gives their own. It used to be copied
+into the student-visible ``grade`` and ``feedback`` straight away, and the
+student and their guardians were told the score before any teacher had looked
+at it, so a misread page or a mark the AI got wrong reached the family as the
+teacher's result. Nothing is published from here now. A teacher's approval
+(homework review, or question marks) writes ``grade``, and that is when the
+family is told (``notify_mark``).
 """
 
 from __future__ import annotations
@@ -147,16 +152,9 @@ async def grade_submission(
         sub.ai_error = None
         sub.ai_breakdown = (data.get("questions") or None) if questions else None
 
-        # Show it to the student only when the AI could actually read the work
-        # and no teacher has already marked it. Unreadable means the upload
-        # failed, not that the student scored zero — that is the teacher's to
-        # look at, and publishing a 0 for it would be a false record.
-        if readable and sub.status != "reviewed":
-            # Question by question, the total is read through the same rule as
-            # every other screen — a teacher's mark on any question still counts.
-            grade = qm.grade_of(qm.merged(questions, sub.ai_breakdown, sub.question_marks)) if questions else None
-            sub.grade = grade or f"{_trim(data.get('marks'))}/{_trim(data.get('max_marks'))}"
-            sub.feedback = data.get("feedback")
+        # A suggestion for the teacher, not a result: ``grade`` and ``feedback``
+        # are what the student sees, and only a teacher's approval writes them
+        # (see the module docstring).
 
         return Outcome(
             submission_id, student_id, sub.ai_status or "failed",
@@ -181,17 +179,13 @@ async def check_task(
     school_id: str,
     actor_user_id: str,
 ) -> None:
-    """Read and mark every hand-in for one task, then report it to everyone owed one.
+    """Read every hand-in for one task, then give the principal the class summary.
 
-    This is the teacher's "Check" button. It marks the whole pile rather than a
-    row at a time, and when the pile is done it tells three different audiences
-    three different things: each student their own mark, each guardian their own
-    child's, and the principal one line about the class.
-
-    The reports are deliberately sent at the end rather than per-student as each
-    finishes. A guardian's phone buzzing while the teacher is still half way
-    through the class is the same event reported as if it were thirty; and a
-    principal's summary is not a summary until every mark is in.
+    This is the teacher's "Check" button. It reads the whole pile rather than a
+    row at a time, and when the pile is done the principal gets one line about
+    the class. The marks are suggestions waiting for the teacher, so no student
+    or guardian is told anything here: they hear when the teacher approves a
+    mark (``notify_mark``).
 
     Never raises — it runs detached from any request, so a failure here has no
     caller to return to. Whatever could not be marked is left recorded on its
@@ -242,11 +236,11 @@ async def _report(
     outcomes: list[Outcome],
     actor_user_id: str,
 ) -> None:
-    """Tell the student, their guardians and the principal what the check found.
+    """Tell the principal what the check found, as suggestions to be approved.
 
-    One session for the whole fan-out. ``notify_users`` swallows its own
-    failures by design, so a family that cannot be reached never costs anyone
-    else their notification.
+    Staff only. The per-student marks are the AI's suggestions until a teacher
+    approves them, so the student and guardian notices this used to send ("you
+    scored 14/20") now go out on approval instead (``notify_mark``).
     """
     async with tenant_session(session_factory, school_id=school_id, bypass_rls=True) as db:
         task = (await db.execute(
@@ -257,54 +251,54 @@ async def _report(
         label = task.title
         klass = await _section_label(db, task.section_id)
 
-        students = {
-            str(s.id): s for s in (await db.execute(
-                select(Student).where(Student.id.in_({o.student_id for o in outcomes if o.student_id}))
-            )).scalars()
-        }
-
-        for o in outcomes:
-            student = students.get(o.student_id or "")
-            if student is None:
-                continue
-            name = _student_name(student) or "Your child"
-
-            if o.status == "graded":
-                score = f"{_trim(o.marks)}/{_trim(o.max_marks)}"
-                # The feedback itself, not a pointer to it. A notification that
-                # only says "a mark is ready" makes the reader go and find it.
-                detail = (o.feedback or "").strip()
-                await notify_users(
-                    db, school_id=school_id, user_ids=[student.user_id], kind="assignment",
-                    title=f"{label} checked — you scored {score}",
-                    body=detail or f"Your work has been marked: {score}.",
-                    reference_id=task_id, exclude=actor_user_id,
-                )
-                await notify_users(
-                    db, school_id=school_id,
-                    user_ids=await guardians_of_student(db, student.id), kind="assignment",
-                    title=f"{label}: {name} scored {score}",
-                    body=detail or f"{name}'s work has been marked: {score}.",
-                    reference_id=task_id, exclude=actor_user_id,
-                )
-            elif o.status == "unreadable":
-                # Told to the student, not the guardian: this is "your upload did
-                # not come through", which is the student's to fix and not a
-                # result worth alarming a parent with.
-                await notify_users(
-                    db, school_id=school_id, user_ids=[student.user_id], kind="assignment",
-                    title=f"{label}: your submission couldn't be read",
-                    body="The file may not have uploaded properly. Check with your teacher.",
-                    reference_id=task_id, exclude=actor_user_id,
-                )
-
         # The principal gets the class, not the children — one line they can act
         # on, rather than one notification per student.
         await notify_users(
             db, school_id=school_id,
             user_ids=await members_of_school(db, school_id, role="principal"), kind="assignment",
             title=f"AI check complete: {label}" + (f" ({klass})" if klass else ""),
-            body=summary_line(outcomes), reference_id=task_id, exclude=actor_user_id,
+            body=summary_line(outcomes) + " · waiting for the teacher to approve",
+            reference_id=task_id, exclude=actor_user_id,
+        )
+
+
+async def notify_mark(
+    db: AsyncSession,
+    *,
+    school_id: str,
+    task: HomeworkTask,
+    student: Student,
+    grade: str | None,
+    feedback: str | None,
+    actor_user_id: str | None,
+) -> None:
+    """Tell a student and their guardians the mark a teacher has approved.
+
+    For the homework review and question-marks routes, the moment a teacher
+    approves the AI's suggestion or gives their own mark. These are the notices
+    ``check_task`` used to send when the AI finished, before anyone had looked:
+    the feedback itself, not a pointer to it, because a notification that only
+    says "a mark is ready" makes the reader go and find it.
+    """
+    label = task.title
+    name = _student_name(student) or "Your child"
+    detail = (feedback or "").strip()
+    if student.user_id is not None:
+        await notify_users(
+            db, school_id=school_id, user_ids=[student.user_id], kind="assignment",
+            title=(f"{label} checked — you scored {grade}" if grade
+                   else f"Homework reviewed: {label}"),
+            body=detail or (f"Your work has been marked: {grade}." if grade
+                            else "Your teacher has reviewed your work."),
+            reference_id=task.id, exclude=actor_user_id,
+        )
+    if grade:
+        await notify_users(
+            db, school_id=school_id,
+            user_ids=await guardians_of_student(db, student.id), kind="assignment",
+            title=f"{label}: {name} scored {grade}",
+            body=detail or f"{name}'s work has been marked: {grade}.",
+            reference_id=task.id, exclude=actor_user_id,
         )
 
 

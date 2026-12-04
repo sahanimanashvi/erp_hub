@@ -31,7 +31,7 @@ from decimal import Decimal
 from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, Header, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from skolar_common import numbering, system_sms, upi
 from skolar_common.audit import record_audit
 from skolar_common.events import EventEnvelope, EventType, publish_event
@@ -333,6 +333,9 @@ async def _notify_payment(
             + (f"₹{balance:.0f} is still outstanding." if balance > 0 else "Nothing is outstanding.")
         ),
         values=values,
+        # The webhook credits on an RLS-bypassing session: without the school
+        # the template read could return another school's wording.
+        school_id=school_id,
     )
     # The SMS follows Setup > System SMS Template "Fee Payment" when the school
     # has one (its wording and DLT id; sheet round 10, BUG-43).
@@ -511,8 +514,8 @@ async def verify_payment(
     could be replayed to mark every bill in the family paid. Now the payment is
     credited only if it was made on an order this server opened for THIS invoice
     in THIS school, for the order's amount, and Razorpay itself reports it
-    captured/authorized for exactly that amount. A repeat returns the payment
-    already recorded; nothing is ever credited twice.
+    captured for exactly that amount. A repeat returns the payment already
+    recorded; nothing is ever credited twice.
     """
     school_id = active_school_id(principal)
     invoice = await InvoiceRepository(db).get(invoice_id)
@@ -558,9 +561,19 @@ async def verify_payment(
                 "will be recorded automatically in a few minutes; please do not pay again."
             ) from e
         if (paid.payment_id != payment_id or paid.order_id != order.order_id
-                or paid.status not in gateway.PAID_STATUSES
                 or paid.amount_paise != int(order.amount_paise)
                 or paid.currency.upper() != str(order.currency).upper()):
+            raise ForbiddenError("Razorpay does not confirm this payment for this invoice")
+        if paid.status == "authorized":
+            # Held by the bank, not yet received: an authorised payment can
+            # still be released back to the payer, so it is pending, not paid.
+            # Orders capture automatically (gateway.create_order), so this lasts
+            # moments, and the payment.captured webhook records it.
+            raise GatewayUnconfirmed(
+                "Your bank has approved the payment and Razorpay is completing it. It will be "
+                "recorded automatically in a few minutes; please do not pay again."
+            )
+        if paid.status not in gateway.PAID_STATUSES:
             raise ForbiddenError("Razorpay does not confirm this payment for this invoice")
         reference = payment_id
     elif order.gateway == "simulated":
@@ -584,7 +597,8 @@ async def razorpay_webhook(
     request: Request,
     x_razorpay_signature: str = Header(default=""),
 ) -> dict:
-    """Razorpay's server-to-server word that a payment was captured.
+    """Razorpay's server-to-server word that a payment was captured (or, for
+    the audit trail only, refunded or disputed: ``_note_gateway_event``).
 
     The invoice comes from OUR order row (found by the payment's order_id), not
     from the payment's ``notes``; the amount must be the order's. It is applied
@@ -594,6 +608,8 @@ async def razorpay_webhook(
     if not gateway.verify_webhook(raw_body=raw, signature=x_razorpay_signature):
         raise ForbiddenError("Invalid webhook signature")
     evt = gateway.parse_webhook(raw)
+    if _noted(evt["event"]) and evt["order_id"] and evt["payment_id"]:
+        return await _note_gateway_event(evt)
     if evt["event"] != "payment.captured" or not evt["order_id"] or not evt["payment_id"]:
         return {"ok": True, "ignored": evt["event"]}
 
@@ -619,6 +635,48 @@ async def razorpay_webhook(
                         evt["payment_id"], order.order_id, e)
             return {"ok": True, "ignored": "not_payable"}
     return {"ok": True, "duplicate": not created}
+
+
+# Razorpay events that change what a receipt is worth without being ours to
+# apply: a refund made from the Razorpay dashboard, or a chargeback the payer's
+# bank opened. They were ignored, so the office never learned that money it had
+# receipted had gone back. Each is now written to the school's audit trail
+# against the receipt. Nothing is changed on the receipt or the invoice: the
+# office records the refund (Fees > Refunds) or answers the dispute.
+_NOTED_EVENTS = ("refund.processed",)
+_NOTED_PREFIXES = ("payment.dispute.",)
+
+
+def _noted(event: str) -> bool:
+    return event in _NOTED_EVENTS or event.startswith(_NOTED_PREFIXES)
+
+
+async def _note_gateway_event(evt: dict) -> dict:
+    """Record a refund or dispute webhook in the audit trail of the order's school."""
+    async with system_session() as db:
+        order = await _order(db, evt["order_id"])
+        if order is None or order.gateway != "razorpay":
+            log.warning("razorpay webhook: %s for payment %s on unknown order %s",
+                        evt["event"], evt["payment_id"], evt["order_id"])
+            return {"ok": True, "ignored": "unknown_order"}
+        payment = await _gateway_payment(db, school_id=order.school_id, gateway_name=order.gateway,
+                                         reference=evt["payment_id"])
+        if evt["event"].startswith("payment.dispute."):
+            action = "fee.gateway_dispute"
+            what = (f"Razorpay dispute {evt['dispute_id']} ({evt['event'].rsplit('.', 1)[-1]}) "
+                    f"for ₹{evt['dispute_amount']}" + (f": {evt['dispute_reason']}" if evt["dispute_reason"] else ""))
+        else:
+            action = "fee.gateway_refund"
+            what = f"Razorpay refunded ₹{evt['refund_amount']} (refund {evt['refund_id']})"
+        on = f"receipt {receipt_no(payment)}" if payment is not None else f"Razorpay payment {evt['payment_id']}"
+        await record_audit(
+            db, school_id=order.school_id, actor_user_id=None, action=action,
+            entity_type="payment" if payment is not None else "payment_order",
+            entity_id=payment.id if payment is not None else order.id,
+            summary=f"{what} on {on}. The receipt is unchanged: record the refund in Fees > Refunds, "
+                    "or answer the dispute.",
+        )
+    return {"ok": True, "noted": evt["event"]}
 
 
 # ---- payment history for an invoice ---------------------------------------
@@ -693,9 +751,17 @@ async def list_payments(
 
 
 # ---- revert a receipt -------------------------------------------------------
+class RevertIn(BaseModel):
+    # Why money recorded as received is being taken back off the bill. A revert
+    # used to need no reason at all, so the trail could not say why a receipt
+    # went: the reason is required and written into the audit entry.
+    reason: str = Field(min_length=3, max_length=500)
+
+
 @router.post("/payments/{payment_id}/revert", response_model=ReceiptOut)
 async def revert_payment(
     payment_id: str,
+    body: RevertIn,
     principal: Principal = Depends(_manage),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> ReceiptOut:
@@ -734,7 +800,8 @@ async def revert_payment(
         await InvoiceRepository(db).update(invoice, amount_paid=new_paid)
     await record_audit(db, school_id=active_school_id(principal), actor_user_id=principal.user_id,
                        action="fee.revert", entity_type="payment", entity_id=payment.id,
-                       summary=f"Reverted receipt of ₹{payment.amount} ({payment.method}) on '{invoice.title}'")
+                       summary=f"Reverted receipt {receipt_no(payment)} of ₹{payment.amount} ({payment.method}) "
+                               f"on '{invoice.title}': {body.reason.strip()}")
     await db.refresh(payment)
     return _receipt(payment, invoice)
 
@@ -809,6 +876,7 @@ async def send_reminders(
                 "invoice_title": inv.title,
                 "invoice_no": inv.invoice_no or "",
             },
+            school_id=school_id,
         )
         sent += await notify_users(
             db, school_id=school_id, user_ids=list(recips), kind="fee",

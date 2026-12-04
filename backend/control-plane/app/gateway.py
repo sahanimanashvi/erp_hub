@@ -94,7 +94,10 @@ async def tokens_used(db: AsyncSession, *, school_id=None, user_id=None) -> int:
     if school_id is not None:
         q = q.where(AiUsageEvent.school_id == school_id)
     if user_id is not None:
-        q = q.where(AiUsageEvent.user_id == user_id)
+        # A person's own use: marking is the class's work billed to the
+        # teacher, and counts against the school only (policy.CLASS_WORK_GROUP).
+        q = q.where(AiUsageEvent.user_id == user_id,
+                    AiUsageEvent.feature_group != policy.CLASS_WORK_GROUP)
     return int(await db.scalar(q) or 0)
 
 
@@ -154,7 +157,18 @@ async def _admit(
         status="refused",
     )
     raw_school = h.get("x-skolar-school")
-    if raw_school:
+    if not raw_school:
+        # Everything below (plan, subscription, allowances) hangs off the
+        # school, so a call that named none used to skip all of it: any school
+        # server could leave the header off and spend without limit. Every
+        # school-scoped call names its school (ai-service's governor binds it).
+        # The one real caller with no school is the super admin's platform-wide
+        # assistant, and that runs on this server, the primary cell, which
+        # belongs to the platform itself.
+        if getattr(d, "code", None) != get_settings().self_deployment_code:
+            raise GatewayError(400, "bad_request",
+                               "Name the school this call is for (the X-Skolar-School header).")
+    else:
         try:
             school_uuid = uuid.UUID(raw_school)
         except ValueError as exc:

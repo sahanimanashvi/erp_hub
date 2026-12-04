@@ -65,6 +65,17 @@ async def get_public_db() -> AsyncIterator[AsyncSession]:
 
 
 @asynccontextmanager
+async def platform_session() -> AsyncIterator[AsyncSession]:
+    """A session that sees every school's rows, for one cross-school question a
+    school's own session cannot answer: whether a login is also used at another
+    school (context.py, "Log in as"). Keep every statement in it explicitly
+    scoped, and never hand it to a route's general work."""
+    assert _session_factory is not None, "deps.configure() was not called"
+    async with tenant_session(_session_factory, bypass_rls=True) as session:
+        yield session
+
+
+@asynccontextmanager
 async def school_session(school_id: str, user_id: str | None) -> AsyncIterator[AsyncSession]:
     """An RLS session inside one school, for a read the caller's own token cannot
     make yet: at a context switch the identity token has no school, so its

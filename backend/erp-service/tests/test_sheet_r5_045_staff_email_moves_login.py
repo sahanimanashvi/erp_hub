@@ -40,16 +40,16 @@ class _Db:
     def __init__(self, login_email: str | None, member: bool = True, taken: bool = False) -> None:
         self.login_email, self.member, self.taken = login_email, member, taken
 
-    async def execute(self, *_a, **_k):
+    async def execute(self, stmt, *_a, **_k):
+        if "FROM memberships" in str(stmt):
+            # The roles the login holds here: a teacher's.
+            roles = ["teacher"] if self.member else []
+            return NS(scalars=lambda: NS(all=lambda: roles))
         row = (self.login_email,) if self.login_email is not None else None
-        # all(): the login found by address for an unlinked record (none here;
-        # test_sheet_r6_045_unlinked_staff_login.py covers finding one).
-        return NS(first=lambda: row, all=lambda: [])
+        return NS(first=lambda: row)
 
     async def scalar(self, stmt, params):
         sql = str(stmt)
-        if "FROM memberships" in sql:
-            return 1 if self.member else None
         if "FROM users" in sql:
             return 1 if self.taken else None
         raise AssertionError(sql)
@@ -78,7 +78,7 @@ def test_sheet_r5_045_an_address_another_login_holds_is_refused() -> None:
 
 
 @pytest.mark.parametrize("row,db", [
-    (_row(user_id=None), _Db("old.teacher@school.in")),                    # no login linked, none at its address
+    (_row(user_id=None), _Db("old.teacher@school.in")),                    # no login linked
     (_row(), _Db(None)),                                                   # the login is gone
     (_row(), _Db("old.teacher@school.in", member=False)),                  # not this school's login
     (_row(email="x@school.in", profile={}), _Db("someone@else.in")),       # a login this record never carried
@@ -128,6 +128,8 @@ def test_the_move_goes_through_the_internal_auth_route(monkeypatch) -> None:
         "user_id": str(UID), "current_email": "a@school.in", "new_email": "b@school.in",
         # auth refuses a move that does not name the school asking.
         "school_id": SCHOOL,
+        # ... and one of a login holding any role but an employee's.
+        "allowed_roles": ["accountant", "hr", "staff", "teacher"],
     }
     assert "X-Internal-Token" in _Client.sent["headers"]
 

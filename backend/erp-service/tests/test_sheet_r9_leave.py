@@ -37,7 +37,7 @@ IST = ZoneInfo("Asia/Kolkata")
 TODAY = date(2026, 11, 27)
 NOW = datetime(2026, 11, 27, 9, 0, tzinfo=IST)
 SCHOOL = uuid.uuid4()
-WHO = NS(user_id=uuid.uuid4(), school_id=SCHOOL, active_school_id=SCHOOL)
+WHO = NS(user_id=uuid.uuid4(), school_id=SCHOOL, active_school_id=SCHOOL, role=None)
 
 
 def _req(code, status, days):
@@ -129,8 +129,15 @@ def _decide(monkeypatch, before: str, after: str):
     async def notify(db, principal, r):
         told.append(r.status)
 
+    async def nobody(*_a, **_k):
+        return None
+
     monkeypatch.setattr(hr, "LeaveRequestRepository", _Repo)
     monkeypatch.setattr(hr, "_notify_leave_decision", notify)
+    # The decider has no staff record of their own here, and the audit trail is
+    # not what this test is about (test_security_loan_and_leave_decisions).
+    monkeypatch.setattr(hr, "_my_staff", nobody)
+    monkeypatch.setattr(hr, "record_audit", nobody)
     monkeypatch.setattr(hr.LeaveOut, "model_validate", classmethod(lambda cls, d: d))
     monkeypatch.setattr(hr, "_ser", lambda r: r)
     asyncio.run(hr.decide_leave(str(row.id), LeaveDecision(status=after), principal=WHO, db=None))

@@ -12,8 +12,9 @@ returned), the seat (reserved or confirmed), and ``fee_status`` (registration pa
 Seats are counted against the class's section capacity, less the students already in
 it, so the office can see what is left before confirming one.
 
-Open to the admissions office (STUDENT_WRITE) and the finance office (FEE_MANAGE);
-parents hold neither.
+Reading them, and holding a seat or marking a form returned, is open to the
+admissions office (STUDENT_WRITE) and the finance office (FEE_MANAGE); parents hold
+neither. Taking or cancelling money needs FEE_MANAGE (see ``_cashier``).
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from skolar_common.rbac import Permission, Principal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import active_school_id, current_principal, get_tenant_db
+from app.api.deps import active_school_id, current_principal, get_tenant_db, require
 from app.api.routes.numbering import active_session_code
 
 router = APIRouter(prefix="/api/erp/admission-payments", tags=["admission-payments"])
@@ -47,6 +48,14 @@ async def _office(principal: Principal = Depends(current_principal)) -> Principa
     if not (principal.has(Permission.STUDENT_WRITE) or principal.has(Permission.FEE_MANAGE)):
         raise ForbiddenError("Insufficient permissions")
     return principal
+
+
+# Taking money and cancelling a receipt are the fee office's. STUDENT_WRITE is
+# also what the Health, Discipline and Operations modules grant
+# (skolar_common/module_access.py), so with _office a school nurse could take
+# admission cash and cancel the receipts. The Admission module grants
+# FEE_MANAGE, so the admissions desk keeps both.
+_cashier = require(Permission.FEE_MANAGE)
 
 
 class PaymentIn(BaseModel):
@@ -91,10 +100,12 @@ def _out(r: Any) -> dict:
     }
 
 
-async def _application(db: AsyncSession, app_id: str) -> Any:
+async def _application(db: AsyncSession, app_id: str, *, lock: bool = False) -> Any:
+    """The enquiry. ``lock``: hold its row until the transaction ends, so two
+    desks taking the same fee for it are decided one after the other."""
     row = (await db.execute(text(
         "SELECT id::text, application_no, applicant_name, parent_name, class_applied, stage, fee_status, extra "
-        "FROM admission_applications WHERE id = CAST(:id AS uuid)"
+        "FROM admission_applications WHERE id = CAST(:id AS uuid)" + (" FOR UPDATE" if lock else "")
     ), {"id": app_id})).first()
     if row is None:
         raise NotFoundError("Enquiry not found")
@@ -216,11 +227,13 @@ async def get_payment(
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def collect(
     body: PaymentIn,
-    principal: Principal = Depends(_office),
+    principal: Principal = Depends(_cashier),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> dict:
     sid = active_school_id(principal)
-    app = await _application(db, body.application_id)
+    # Locked before the duplicate check below: without it two desks (or a
+    # double click) both found no paid registration fee and both took one.
+    app = await _application(db, body.application_id, lock=True)
     if app.stage == "enrolled":
         raise ValidationError("This child is already a student; collect fees from the fee counter")
     if body.kind != "other":
@@ -251,7 +264,7 @@ async def collect(
 async def cancel(
     payment_id: str,
     body: CancelIn,
-    principal: Principal = Depends(_office),
+    principal: Principal = Depends(_cashier),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> dict:
     sid = active_school_id(principal)

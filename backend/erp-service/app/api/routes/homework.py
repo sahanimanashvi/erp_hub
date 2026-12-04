@@ -27,7 +27,7 @@ from sqlalchemy import false as sa_false
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import homework_marks as qm
-from app.ai_grading import check_task, grade_submission
+from app.ai_grading import check_task, grade_submission, notify_mark
 from app.api.deps import (
     active_school_id,
     current_principal,
@@ -35,6 +35,7 @@ from app.api.deps import (
     require,
     session_factory,
 )
+from app.api.routes.exam_papers import family_section_ids
 from app.api.serialize import orm_to_dict as _ser
 from app.models import (
     HomeworkSubmission,
@@ -528,20 +529,27 @@ async def my_homework(
                 "grade": sub.grade,
                 "feedback": sub.feedback,
                 # The AI's reading, so the student's row can say whether a mark
-                # came from the machine or from their teacher. This dict is
-                # hand-built rather than serialised from the model, so new
-                # columns have to be added here too — they are not inherited.
-                "ai_status": sub.ai_status,
-                "ai_marks": float(sub.ai_marks) if sub.ai_marks is not None else None,
-                "ai_max_marks": float(sub.ai_max_marks) if sub.ai_max_marks is not None else None,
-                "ai_feedback": sub.ai_feedback,
-                "ai_confidence": sub.ai_confidence,
-                "ai_graded_at": sub.ai_graded_at.isoformat() if sub.ai_graded_at else None,
+                # came from the machine or from their teacher — once the teacher
+                # has approved it (_ai_mark_visible). This dict is hand-built
+                # rather than serialised from the model, so new columns have to
+                # be added here too — they are not inherited.
+                "ai_status": sub.ai_status if _ai_mark_visible(sub) else None,
+                "ai_marks": float(sub.ai_marks) if _ai_mark_visible(sub) and sub.ai_marks is not None else None,
+                "ai_max_marks": (
+                    float(sub.ai_max_marks) if _ai_mark_visible(sub) and sub.ai_max_marks is not None else None
+                ),
+                "ai_feedback": sub.ai_feedback if _ai_mark_visible(sub) else None,
+                "ai_confidence": sub.ai_confidence if _ai_mark_visible(sub) else None,
+                "ai_graded_at": (
+                    sub.ai_graded_at.isoformat() if _ai_mark_visible(sub) and sub.ai_graded_at else None
+                ),
                 "answers": sub.answers or [],
                 # Each question's mark and note as it stands — the teacher's
-                # where they changed it, the AI's otherwise.
+                # where they gave one, the AI's where the teacher approved it.
                 "question_results": (
-                    qm.merged(r.questions, sub.ai_breakdown, sub.question_marks) if r.questions else []
+                    qm.merged(r.questions, sub.ai_breakdown if _ai_mark_visible(sub) else None,
+                              sub.question_marks)
+                    if r.questions else []
                 ),
             },
         })
@@ -625,12 +633,23 @@ async def list_homework(
     dropdown that offered all 20 classes in the school, so a teacher could read
     — and, before the ownership checks above, edit — every assignment set by
     anyone. Scoping it here means the dropdown no longer has to be trusted.
+
+    Students and parents reach this too (LMS_READ), and it gave them every
+    section's homework, drafts and attachments included. Without
+    SUBMISSION_READ a caller never sees a draft, and a student or parent (no
+    ERP_READ) sees only their own or their children's sections, as on
+    /homework/mine.
     """
     today = date_cls.today()
     stmt = select(HomeworkTask)
     mine = await my_section_ids(principal, db)
     if mine is not None:
         stmt = stmt.where(HomeworkTask.section_id.in_(mine) if mine else sa_false())
+    if not principal.has(Permission.SUBMISSION_READ):
+        stmt = stmt.where(HomeworkTask.publish_status != "draft")
+        if not principal.has(Permission.ERP_READ):
+            family = await family_section_ids(db, principal)
+            stmt = stmt.where(HomeworkTask.section_id.in_(family) if family else sa_false())
     if section_id:
         stmt = stmt.where(HomeworkTask.section_id == section_id)
     if task_type:
@@ -721,13 +740,25 @@ async def update_homework(
 # Submissions — the loop that was missing: a student hands work in, staff read it
 # and mark it reviewed, and the task's counters follow from those rows.
 # ---------------------------------------------------------------------------
+def _ai_mark_visible(sub) -> bool:
+    """May the student see the AI's mark on this hand-in?
+
+    The AI's mark is a suggestion for the teacher (app/ai_grading.py): it is
+    shown to the student once a teacher has reviewed the work. Hand-ins marked
+    before that rule carry the AI's mark copied into ``grade`` and the family
+    has already seen it, so those keep showing it, labelled as the AI's.
+    """
+    return sub.status == "reviewed" or bool((sub.grade or "").strip())
+
+
 def teacher_checked(sub) -> bool:
     """Whether a teacher has checked this hand-in.
 
     Every way a teacher marks work (review, question marks, recording it for the
     student) sets ``status='reviewed'``. A grade without that status counts too,
-    unless it is only the AI's suggestion copied into ``grade``: that mark is
-    not a teacher's check, and re-submitting is how the student gets it re-read.
+    unless it is the AI's suggestion copied into ``grade`` by the marking of
+    old (it no longer copies it): that mark is not a teacher's check, and
+    re-submitting is how the student gets it re-read.
     """
     if sub is None:
         return False
@@ -1040,12 +1071,12 @@ async def review_submission(
     if task is not None:
         await _recount(db, task)
     student = (await db.execute(select(Student).where(Student.id == row.student_id).limit(1))).scalar_one_or_none()
-    if student is not None and student.user_id is not None:
-        await notify_users(
-            db, school_id=active_school_id(principal), user_ids=[student.user_id], kind="assignment",
-            title=f"Homework reviewed: {task.title if task else ''}",
-            body=body.grade or "Your teacher has reviewed your work",
-            reference_id=row.task_id, exclude=principal.user_id,
+    if student is not None and task is not None:
+        # The student, and their guardians when there is a mark: the AI's
+        # marking tells nobody, so this approval is when a family hears of it.
+        await notify_mark(
+            db, school_id=active_school_id(principal), task=task, student=student,
+            grade=body.grade, feedback=body.feedback, actor_user_id=principal.user_id,
         )
     # Serialised before the commit: the tenant session runs inside
     # session.begin(), so committing expires these attributes and
@@ -1108,12 +1139,11 @@ async def set_question_marks(
     await _recount(db, task)
 
     student = (await db.execute(select(Student).where(Student.id == row.student_id).limit(1))).scalar_one_or_none()
-    if student is not None and student.user_id is not None:
-        await notify_users(
-            db, school_id=active_school_id(principal), user_ids=[student.user_id], kind="assignment",
-            title=f"{task.title}: marked {grade}",
-            body=row.feedback or "Your teacher has checked your answers.",
-            reference_id=task.id, exclude=principal.user_id,
+    if student is not None:
+        # The student and their guardians: see review_submission.
+        await notify_mark(
+            db, school_id=active_school_id(principal), task=task, student=student,
+            grade=grade, feedback=row.feedback, actor_user_id=principal.user_id,
         )
     await db.refresh(row)
     payload = _sub_out(row, student, task)
@@ -1132,8 +1162,10 @@ async def ai_check_task(
 
     The per-submission route marks one row on demand. This is the teacher's
     "Check" button on the assignment itself — it takes the entire pile in one
-    go, and when the pile is done it tells the student their mark, their
-    guardians their child's mark, and the principal one line about the class.
+    go, and when the pile is done it tells the principal one line about the
+    class. The marks are suggestions for the teacher: students and guardians
+    hear of a mark when the teacher approves it (review_submission,
+    set_question_marks).
 
     Answers with how many were queued, not with marks. Reading a photographed
     page takes tens of seconds each, so holding the request open until a class
@@ -1147,6 +1179,9 @@ async def ai_check_task(
     task = await HomeworkRepository(db).get(task_id)
     if task is None:
         raise NotFoundError("Task not found")
+    # Marking a class's work is for whoever teaches it (review_submission's
+    # rule): this queued AI marks, and told every family, for any task.
+    await assert_section_in_scope(task.section_id, principal, db)
 
     rows = list((await db.execute(
         select(HomeworkSubmission).where(HomeworkSubmission.task_id == task.id)
@@ -1207,6 +1242,10 @@ async def rerun_ai_grading(
     row = await repo.get(submission_id)
     if row is None:
         raise NotFoundError("Submission not found")
+    # The task's section decides, as for a review (review_submission).
+    task = await HomeworkRepository(db).get(str(row.task_id))
+    if task is not None:
+        await assert_section_in_scope(task.section_id, principal, db)
     if not _has_work(row):
         raise AppError("There is nothing to mark — this hand-in has no text and no files.")
 

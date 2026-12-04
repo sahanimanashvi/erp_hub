@@ -8,11 +8,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request, Response, status
+import structlog
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 from skolar_common import sites
 from skolar_common.database import enter_platform_scope
-from skolar_common.exceptions import NotFoundError, UnauthorizedError
+from skolar_common.exceptions import ForbiddenError, NotFoundError, UnauthorizedError
 from skolar_common.ratelimit import FailureLimiter, RateLimiter
 from skolar_common.rbac import Principal
 from skolar_common.security import hash_password
@@ -54,6 +55,7 @@ from app.settings import AuthSettings, get_settings
 from app.site_binding import binding_for, db_lookup
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+_log = structlog.get_logger("auth.routes")
 
 # Credential endpoints are attack surfaces.
 #
@@ -64,6 +66,10 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 # stopping, so wrong passwords are what is counted (see FailureLimiter): 20 per
 # IP in 5 minutes, 10 per account in 15. The flood cap stays, far above what
 # people signing in ever reach, for scripts hammering the route.
+#
+# "Per account" means per LOGIN (``_strike_key``): /login (email) and
+# /login-by-id (school ID) used to keep separate counts, an email key and an
+# ``id:<school>/<code>`` key, so the same login had 10 guesses on each route.
 _login_limit = RateLimiter(times=60, seconds=60, scope="login")
 _login_failures = FailureLimiter(
     scope="login", ip_failures=20, ip_seconds=300,
@@ -74,6 +80,17 @@ _forgot_limit = RateLimiter(times=3, seconds=60, scope="forgot")
 # Guessing a 256-bit token is hopeless, but a script hammering the route is not
 # something to serve at full speed either.
 _reset_limit = RateLimiter(times=10, seconds=60, scope="reset")
+
+
+def _strike_key(user, typed: str) -> str:
+    """Which wrong-password count a sign-in attempt goes on.
+
+    The login itself when what was typed finds one, so its count is the same
+    whichever way in is used. What was typed when it finds none, so guesses at
+    a name that has no login are limited the same way, and a 429 says nothing
+    about whether the login exists.
+    """
+    return f"user:{user.id}" if user is not None else typed
 
 
 async def optional_principal(request: Request) -> Principal | None:
@@ -149,11 +166,13 @@ async def login(
     # administrative actions only, so an investigation could see a tenant being
     # archived but never who signed in to do it, and a password-guessing run
     # against the highest-privilege account left no trace at all.
-    await _login_failures.check(request, account=body.email)
+    #
+    # The attempt is counted before the password is checked (FailureLimiter).
+    account = _strike_key(await svc.users.get_by_email(body.email), body.email)
+    await _login_failures.attempt(request, account=account)
     try:
         user = await svc.authenticate(email=body.email, password=body.password)
     except Exception:
-        await _login_failures.fail(request, account=body.email)
         # In its own transaction: the 401 about to be raised would roll back
         # anything written through the request session, erasing the very record
         # of the rejection. Verified — without this, a wrong password left no
@@ -163,7 +182,7 @@ async def login(
             email=body.email, request=request,
         )
         raise
-    await _login_failures.clear(request, account=body.email)
+    await _login_failures.succeeded(request, account=account)
     # The right password, on an address this account may not use (another
     # school's, or the administrators'): refused with where to go instead.
     binding = await binding_for(user, sites.request_site(request), db_lookup(session))
@@ -230,14 +249,21 @@ async def login_second_factor(
     """The authenticator code that finishes a sign-in the password started."""
     claims = two_factor.read_challenge(body.challenge, settings)
     account = f"2fa:{claims['sub']}"
-    await _login_failures.check(request, account=account)
+    # Counted before the code is checked, so codes sent at once cannot all
+    # slip in under the limit (FailureLimiter); and a challenge takes a few
+    # codes only (two_factor.CHALLENGE_ATTEMPTS).
+    await _login_failures.attempt(request, account=account)
+    await two_factor.spend_attempt(getattr(request.app.state, "redis", None), claims)
     user = await svc.users.get_by_id(claims["sub"])
     usable = user is not None and user.is_active and (two_factor.is_on(user) or claims.get("setup"))
     secret = two_factor.unseal(user.totp_secret, settings.jwt_secret_key) if usable else None
     step = (two_factor.matching_step(secret, body.code, after=user.totp_last_step)
             if secret else None)
+    # The code is spent with a compare-and-set: another request may have used
+    # it since this one read the row (UserRepository.claim_totp_step).
+    if step is not None and not await svc.users.claim_totp_step(user, step):
+        step = None
     if step is None:
-        await _login_failures.fail(request, account=account)
         await record_auth_event_isolated(
             get_session_factory(), action="auth.2fa_failed",
             email=user.email if user else None, request=request,
@@ -245,9 +271,8 @@ async def login_second_factor(
         raise UnauthorizedError(
             "That code did not match. Check the time on your phone and use the newest code."
         )
-    await _login_failures.clear(request, account=account)
+    await _login_failures.succeeded(request, account=account)
     switched_on = not two_factor.is_on(user)
-    user.totp_last_step = step
     if switched_on:
         user.totp_enabled_at = datetime.now(UTC)
     binding = two_factor.binding_of(claims)
@@ -301,19 +326,17 @@ async def login_by_id(
     from the login screen.
     """
     generic = UnauthorizedError("Those details did not match an account")
-    account = f"id:{body.school_code.strip()}/{body.user_id.strip()}"
-    await _login_failures.check(request, account=account)
     site = sites.request_site(request)
-    try:
-        # On a school's own address, only that school's IDs sign in.
-        if site.kind == "school" and body.school_code.strip().lower() != site.slug:
-            hash_password("dummy")  # same cost as a real check
-            raise generic
-        user = await _resolve_by_id(body, session, svc, generic)
-    except UnauthorizedError:
-        await _login_failures.fail(request, account=account)
-        raise
-    await _login_failures.clear(request, account=account)
+    # On a school's own address, only that school's IDs sign in.
+    elsewhere = site.kind == "school" and body.school_code.strip().lower() != site.slug
+    user_id = None if elsewhere else await _user_id_for(body, session)
+    # The same count as the login's email sign-in (_strike_key), taken before
+    # the password is checked.
+    account = (f"user:{user_id}" if user_id is not None
+               else f"id:{body.school_code.strip()}/{body.user_id.strip()}")
+    await _login_failures.attempt(request, account=account)
+    user = await _check_by_id(user_id, body, session, svc, generic)
+    await _login_failures.succeeded(request, account=account)
 
     binding = await binding_for(user, site, db_lookup(session))
     if two_factor.needed(user, require_admin=settings.admin_require_2fa):
@@ -328,9 +351,8 @@ async def login_by_id(
     return _pair(access, refresh, settings)
 
 
-async def _resolve_by_id(body: LoginByIdRequest, session, svc: AuthService,
-                         generic: UnauthorizedError):
-    """The school ID's account, with its password checked — or `generic`."""
+async def _user_id_for(body: LoginByIdRequest, session):
+    """The login behind a school ID, or None. Nothing about it is checked yet."""
     await enter_platform_scope(session)
     rows = (
         await session.execute(
@@ -338,14 +360,21 @@ async def _resolve_by_id(body: LoginByIdRequest, session, svc: AuthService,
             {"school_code": body.school_code.strip(), "code": body.user_id.strip()},
         )
     ).all()
-
     # Two hits means the same code exists as both a student and a staff number
     # in one school. Refuse rather than guess which person is signing in.
     if len(rows) != 1 or rows[0][0] is None:
+        return None
+    return rows[0][0]
+
+
+async def _check_by_id(user_id, body: LoginByIdRequest, session, svc: AuthService,
+                       generic: UnauthorizedError):
+    """The school ID's account, with its password checked — or `generic`."""
+    if user_id is None:
         hash_password("dummy")  # burn a hash cycle, same as the email path
         raise generic
 
-    user = await UserRepository(session).get_by_id(rows[0][0])
+    user = await UserRepository(session).get_by_id(user_id)
     if user is None or user.hashed_password is None or not user.is_active:
         hash_password("dummy")
         raise generic
@@ -423,6 +452,15 @@ async def change_password(
     session=Depends(get_session),
     svc: AuthService = Depends(get_auth_service),
 ) -> MessageOut:
+    # A "Log in as" session is the principal looking at a teacher's portal, not
+    # the teacher: it never sets their password. On a login with no password
+    # (a Google or Microsoft sign-in) nothing else would have stopped it, and
+    # 30 minutes in someone's portal became their password.
+    if principal.impersonator:
+        raise ForbiddenError(
+            "This session was opened with \"Log in as\". Only the person "
+            "themselves can change their password."
+        )
     user = await UserRepository(session).get_by_id(principal.user_id)
     if user is None:
         raise NotFoundError("User not found")
@@ -447,15 +485,18 @@ _RESET_INVALID = "This reset link is invalid or has expired. Ask for a new one."
 async def forgot_password(
     body: ForgotPasswordRequest,
     request: Request,
+    background: BackgroundTasks,
     svc: AuthService = Depends(get_auth_service),
     redis=Depends(get_redis),
-    session=Depends(get_session),
     settings: AuthSettings = Depends(get_settings),
 ) -> MessageOut:
     """Email a single-use link to choose a new password. Changes nothing yet.
 
     Same reply whether or not the address has an account, and whether or not a
     mail went out, so the form cannot be used to find out who is registered.
+    And the same time to reply: the link is made and mailed after the reply
+    (``_send_reset_link``). Waiting for the mail only when the address had an
+    account made the answer take visibly longer for a registered address.
     Limited per IP (the dependency) and per address (``allow_request``).
 
     Platform super admins are left out on purpose: the account that runs every
@@ -470,21 +511,37 @@ async def forgot_password(
     user = await svc.users.get_by_email(email)
     if user is None or not user.is_active or user.is_superadmin:
         return generic
-    token = await resets.issue(user_id=user.id, hashed_password=user.hashed_password)
-    # In the fragment, so the token never reaches a server log on the way in.
     # On a school's own address, the reset page is that address's too.
     site = sites.request_site(request)
     page = (f"{sites.school_origin(site.slug)}/reset-password" if site.kind == "school"
             else settings.reset_page_url())
-    link = f"{page}#{urlencode({'token': token, 'email': user.email})}"
-    sent = await send_password_reset_link_email(
-        settings, to=user.email, link=link, minutes=RESET_TTL_SECONDS // 60,
-    )
-    await record_auth_event(
-        session, action="auth.password_reset_requested", email=user.email,
-        user_id=str(user.id), request=request, detail={"emailed": bool(sent)},
+    background.add_task(
+        _send_reset_link, resets=resets, settings=settings, request=request, page=page,
+        user_id=user.id, email=user.email, hashed_password=user.hashed_password,
     )
     return generic
+
+
+async def _send_reset_link(*, resets: PasswordResetService, settings: AuthSettings,
+                           request: Request, page: str, user_id, email: str,
+                           hashed_password: str | None) -> None:
+    """Make the reset link, mail it and record it: after forgot-password has
+    replied, so the reply takes the same time for every address. The request's
+    session is closed by now, so the audit row gets one of its own."""
+    sent = False
+    try:
+        token = await resets.issue(user_id=user_id, hashed_password=hashed_password)
+        # In the fragment, so the token never reaches a server log on the way in.
+        link = f"{page}#{urlencode({'token': token, 'email': email})}"
+        sent = bool(await send_password_reset_link_email(
+            settings, to=email, link=link, minutes=RESET_TTL_SECONDS // 60,
+        ))
+    except Exception as exc:  # noqa: BLE001 — nobody is waiting for an error now
+        _log.warning("password_reset_mail_failed", error=repr(exc))
+    await record_auth_event_isolated(
+        get_session_factory(), action="auth.password_reset_requested", email=email,
+        user_id=str(user_id), request=request, detail={"emailed": sent},
+    )
 
 
 @router.post("/reset-password", response_model=MessageOut, dependencies=[Depends(_reset_limit)])

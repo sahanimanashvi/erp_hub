@@ -37,10 +37,10 @@ function fmtDate(s?: string | null) {
  * AI Assignment Check — the marking pile across every assignment, with the AI
  * as a first reader.
  *
- * The AI's mark is a suggestion held beside the teacher's own grade. It reaches
- * the student as their grade only while the teacher has not marked the work
- * (see erp-service ai_grading); accepting it here makes it the teacher's
- * reviewed grade, and a teacher's grade is never overwritten by a re-check.
+ * The AI's mark is a suggestion held beside the teacher's own grade. The student
+ * and their family see nothing of it until the teacher accepts it here (or
+ * gives their own mark), which makes it the teacher's reviewed grade (see
+ * erp-service ai_grading); a teacher's grade is never overwritten by a re-check.
  */
 export default function AiCheckPage() {
   const [toast, notify] = useToast();

@@ -22,9 +22,9 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, Query, status
 from skolar_common import numbering
 from skolar_common.audit import record_audit
-from skolar_common.exceptions import AppError, ConflictError, NotFoundError, ValidationError
+from skolar_common.exceptions import AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError
 from skolar_common.pagination import Page, PaginationParams
-from skolar_common.rbac import Permission, Principal
+from skolar_common.rbac import Permission, Principal, Role
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -88,6 +88,16 @@ _read = require(Permission.FEE_READ)
 
 # An invoice that still has something to collect.
 OPEN_STATUSES = ("pending", "unpaid", "partial", "overdue")
+
+
+def _is_head(principal: Principal) -> bool:
+    """Maker-checker: a refund or a concession that needs approval is approved
+    (and a refund paid out) by someone other than the person who asked for it.
+    Every FEE_MANAGE holder could do all of it alone, so one fee clerk could
+    request a refund, approve it and pay it out, or award a fee waiver and
+    approve it. The principal may do both: a small school's head may be the only
+    other person there is."""
+    return principal.role in (Role.PRINCIPAL, Role.SUPERADMIN)
 
 
 # ============================================================================
@@ -546,7 +556,7 @@ async def create_concession(
 async def update_concession(
     concession_id: str,
     body: FeeConcessionUpdate,
-    _: Principal = Depends(_manage),
+    principal: Principal = Depends(_manage),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> FeeConcessionOut:
     row = (
@@ -554,11 +564,36 @@ async def update_concession(
     ).scalar_one_or_none()
     if row is None:
         raise NotFoundError("That concession no longer exists")
-    for field, value in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    switch = (changes.get("needs_approval") is not None
+              and bool(changes["needs_approval"]) != bool(row.needs_approval))
+    # Switching approval off on a concession with awards waiting for it counts
+    # as approving them (_is_head): the person who awarded them cannot.
+    if switch and not changes["needs_approval"] and not _is_head(principal):
+        mine = await db.scalar(
+            select(func.count()).select_from(StudentConcession).where(
+                StudentConcession.concession_id == row.id,
+                StudentConcession.status == "pending",
+                StudentConcession.created_by == principal.user_id,
+            )
+        )
+        if mine:
+            raise ForbiddenError(
+                "Awards you made of this concession are waiting for approval. Turning approval off "
+                "counts as approving them, so someone else must do it."
+            )
+    for field, value in changes.items():
         setattr(row, field, value)
     if row.value_type == "percent" and row.value > 100:
         raise ValidationError("A percentage concession cannot be more than 100%")
     await db.flush()
+    if switch:
+        await record_audit(
+            db, school_id=row.school_id, actor_user_id=principal.user_id,
+            action="fee.concession.approval_" + ("on" if row.needs_approval else "off"),
+            entity_type="fee_concession", entity_id=row.id,
+            summary=f'Approval {"required" if row.needs_approval else "no longer required"} for {row.name}',
+        )
     out = _concession_out(row)
     await db.commit()
     return out
@@ -739,6 +774,8 @@ async def decide_concession(
         raise ValidationError("A concession award is approved, rejected or withdrawn")
     if body.status not in _DECISIONS.get(row.status, set()):
         raise ConflictError(f"This award is already {row.status}; it cannot be {body.status} now")
+    if body.status == "approved" and not _is_head(principal) and str(row.created_by or "") == str(principal.user_id):
+        raise ForbiddenError("Someone other than the person who awarded this concession must approve it.")
     row.status = body.status
     row.approved_by = principal.user_id
     row.approved_on = date_cls.today()
@@ -1456,6 +1493,11 @@ async def decide_refund(
         raise ValidationError("A refund is approved before it is paid out")
     if body.status not in _REFUND_STEPS.get(row.status, set()):
         raise ConflictError(f"This refund is already {row.status}; it cannot be {body.status} now")
+    if (body.status in ("approved", "paid") and not _is_head(principal)
+            and str(row.requested_by or "") == str(principal.user_id)):
+        raise ForbiddenError(
+            "Someone other than the person who asked for this refund must approve it and pay it out."
+        )
 
     invoice = (
         await db.execute(select(Invoice).where(Invoice.id == row.invoice_id).with_for_update())

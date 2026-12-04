@@ -42,6 +42,7 @@ import { Card } from "@super-admin/components/ui";
 import { DataUnavailable } from "@super-admin/components/actions";
 import { COUNTRY_CURRENCY, PinNote, STATE_OPTIONS, SearchSelect, cityForState, cityOptions, usePincodeCheck } from "@super-admin/lib/places";
 import { parseCsv as parseCsvRows } from "@principal/lib/sheet";
+import { readablePassword } from "@/lib/temp-password";
 
 // Plans are the control plane's (Subscriptions), not a list kept here: this page
 // used to offer Basic / Premium / Enterprise while Subscriptions sold others
@@ -98,13 +99,10 @@ const takesSchools = (d: CpDeployment) => d.status === "active" && !(d.kind === 
 const NO_OPEN_SERVER =
   "No server is taking new schools: each one is draining, disabled or a dedicated server already in use. "
   + "Set one to Active, or add a server, on the Servers page.";
-// A readable one-time password for the provisioned principal.
-function genPassword(): string {
-  const words = ["Falcon", "Harbor", "Cedar", "Summit", "Orbit", "Willow", "Delta", "Aspen"];
-  const w = words[Math.floor(Math.random() * words.length)];
-  const n = Math.floor(1000 + Math.random() * 9000);
-  return `${w}@${n}`;
-}
+// A readable one-time password for the provisioned principal, from the secure
+// random source (lib/temp-password). It was Math.random over eight words and
+// four digits: a principal's password anyone could guess.
+const genPassword = readablePassword;
 const errMsg = (e: unknown) =>
   e instanceof ApiClientError ? e.error.message : e instanceof Error ? e.message : "Something went wrong";
 

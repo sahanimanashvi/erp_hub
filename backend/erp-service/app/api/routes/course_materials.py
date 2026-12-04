@@ -6,8 +6,12 @@ A server-side size guard rejects blobs larger than ~14 MB (≈10 MB raw file).
 
 Notes. A teacher's notes are materials with ``category='note'``, uploaded for a
 class section and subject. ``visible_to_students`` decides whether the class
-sees one; either way its text is sent to the AI service (``app.ai_notes``) so
-the quiz builder, assistant and smart board can ground on it.
+sees one, and only a note the class sees is sent to the AI service
+(``app.ai_notes``) for the quiz builder, assistant and smart board to ground
+on. The AI index is shared: the student's tutor retrieves from the same copy
+with no visibility filter, so a note sent there while hidden was read back to
+the class by the tutor. Hiding a note takes it out of the index again
+(``_ai_index_change``).
 
 Who may do what. Uploading and deleting are staff acts (LMS_MANAGE) — until now
 both were gated on nothing more than "is signed in", so any student could delete
@@ -20,6 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
+import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, status
 from skolar_common.exceptions import ForbiddenError, NotFoundError, ValidationError
@@ -70,7 +76,7 @@ _ALLOWED_EXTENSIONS = frozenset({
 
 
 def _assert_allowed_type(file_name: str | None, file_type: str | None) -> None:
-    ext = (file_name or "").rsplit(".", 1)[-1].lower() if "." in (file_name or "") else ""
+    ext = _ext(file_name)
     if not ext:
         raise ValidationError("That file has no extension, so we can't tell what it is.")
     if ext not in _ALLOWED_EXTENSIONS:
@@ -78,6 +84,110 @@ def _assert_allowed_type(file_name: str | None, file_type: str | None) -> None:
             f".{ext} files can't be shared as study material. "
             "Use a document, image, audio, video or PDF."
         )
+
+
+def _ext(file_name: str | None) -> str:
+    return (file_name or "").rsplit(".", 1)[-1].lower() if "." in (file_name or "") else ""
+
+
+# The type a study file is handed to browsers as, which this server decides.
+#
+# It used to be whatever the upload said. The portals open a file as a blob:
+# URL of that type — a new tab, or a frame — and a blob: URL has the PORTAL's
+# origin, where the sign-in tokens are kept. So a teacher who uploaded
+# {"file_name": "Ch1.pdf", "file_type": "text/html", ...} (or an SVG, which is a
+# document that runs script when opened on its own) had a page of their own
+# running with the principal's session the moment the principal pressed View.
+#
+# The kinds a browser shows inline — PDF and the four web image formats — must
+# also BE that kind: their first bytes are checked, as for message attachments
+# (comm-service schemas, AttachmentIn). A photo whose extension names another
+# image format is served as what it is. Everything else gets a fixed type for
+# its extension, which the portals only ever download.
+_INLINE_TYPES = {
+    "pdf": "application/pdf",
+    "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+    "gif": "image/gif", "webp": "image/webp",
+}
+_DOWNLOAD_TYPES = {
+    "doc": "application/msword",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "odt": "application/vnd.oasis.opendocument.text",
+    "rtf": "application/rtf",
+    "txt": "text/plain", "md": "text/markdown", "csv": "text/csv",
+    "ppt": "application/vnd.ms-powerpoint",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "odp": "application/vnd.oasis.opendocument.presentation",
+    "xls": "application/vnd.ms-excel",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "ods": "application/vnd.oasis.opendocument.spreadsheet",
+    "bmp": "image/bmp", "heic": "image/heic",
+    "mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4", "ogg": "audio/ogg",
+    "mp4": "video/mp4", "webm": "video/webm", "mov": "video/quicktime",
+    "avi": "video/x-msvideo", "mkv": "video/x-matroska",
+    "zip": "application/zip",
+    # An SVG is kept, as a file to download: inline it is a document, and a
+    # document can carry <script>.
+    "svg": "application/octet-stream",
+    # Study Documents' YouTube links, saved before uploads were limited to the
+    # extensions above. The portal opens one only if it is an http(s) address.
+    "url": "text/uri-list",
+}
+
+
+def _sniff(head: bytes) -> str | None:
+    """The inline kind these first bytes are, if any."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    # A PDF may carry a few junk bytes before its header; readers allow 1 KB.
+    if b"%PDF-" in head[:1024]:
+        return "application/pdf"
+    return None
+
+
+def _head(file_data: str | None) -> bytes:
+    """The first ~3 KB of a base64 upload (bare, or a data: URL); b"" if not base64."""
+    text = re.sub(r"^data:[^,]*;base64,", "", (file_data or "").lstrip(), count=1, flags=re.I)
+    if text.startswith(("http://", "https://")):
+        return b""
+    chunk = "".join(text[:4096].split())
+    try:
+        return base64.b64decode(chunk[: len(chunk) // 4 * 4])
+    except (binascii.Error, ValueError):
+        return b""
+
+
+def _type_of(file_name: str | None, file_data: str | None) -> str | None:
+    """The type to serve a file as; None for a PDF or photo that is not one."""
+    ext = _ext(file_name)
+    claimed = _INLINE_TYPES.get(ext)
+    if claimed is None:
+        return _DOWNLOAD_TYPES.get(ext, "application/octet-stream")
+    found = _sniff(_head(file_data))
+    if found is None or (found == "application/pdf") != (claimed == "application/pdf"):
+        return None
+    return found
+
+
+def material_type(file_name: str, file_data: str) -> str:
+    """The type an upload is stored as, or 422 when it is not what its name says."""
+    found = _type_of(file_name, file_data)
+    if found is None:
+        kind = "PDF" if _ext(file_name) == "pdf" else "image"
+        raise ValidationError(f"That file is not the {kind} its name says it is.")
+    return found
+
+
+def served_type(file_name: str | None, file_data: str | None) -> str:
+    """The type a stored file goes out as. Rows from before the upload check carry
+    whatever their upload claimed, so the stored type is never repeated."""
+    return _type_of(file_name, file_data) or "application/octet-stream"
 
 
 async def _my_section(db: AsyncSession, principal: Principal):
@@ -143,6 +253,22 @@ def _role(principal: Principal) -> str:
     return principal.role_key or (principal.role.value if principal.role else "teacher")
 
 
+def _ai_index_change(category: str | None, *, shown: bool, was_shown: bool,
+                     was_indexed: bool, rescope: bool) -> str | None:
+    """What a change to a material means for its copy in the AI index.
+
+    "send" — a note the class sees, newly shared or re-scoped; "forget" — a
+    note that is (now) hidden from the class but may still have a copy there;
+    None — nothing to do. See the module docstring for why hidden notes stay
+    out of the index.
+    """
+    if category not in INDEXED_CATEGORIES:
+        return None
+    if not shown:
+        return "forget" if (was_shown or was_indexed) else None
+    return "send" if (rescope or not was_shown) else None
+
+
 @router.get("", response_model=list[CourseMaterialOut])
 async def list_materials(
     section_id: str | None = None,
@@ -204,11 +330,14 @@ async def create_material(
     await assert_section_in_scope(body.section_id, principal, db)
     await assert_teaches_subject(db, principal, body.section_id, body.subject_id)
     data = body.model_dump()
+    # Ours, from the name and the bytes — never the type the upload claimed;
+    # see _INLINE_TYPES.
+    data["file_type"] = material_type(body.file_name, body.file_data)
     # Storage seam: local (default) returns the base64 unchanged; s3 uploads the
     # bytes and stores an https URL instead. See skolar_common.storage.
     data["file_data"] = await asyncio.to_thread(
         store_upload, raw_b64=body.file_data, filename=body.file_name,
-        content_type=body.file_type, key_prefix="course-materials",
+        content_type=data["file_type"], key_prefix="course-materials",
         school_id=active_school_id(principal),
     )
     if body.category == "note" and not body.section_id:
@@ -221,7 +350,9 @@ async def create_material(
         why = same_file_problem(same, body.file_name, data["file_data"])
         if why:
             raise ValidationError(why)
-    indexed = body.category in INDEXED_CATEGORIES
+    # Only a note the class can see goes to the AI (module docstring): the
+    # tutor students use retrieves from the same index.
+    indexed = body.category in INDEXED_CATEGORIES and body.visible_to_students
     row = await CourseMaterialRepository(db).create(
         school_id=active_school_id(principal),
         uploaded_by=principal.user_id,
@@ -305,7 +436,13 @@ async def download_material(
         except (OSError, ValueError) as exc:
             raise NotFoundError("This file could not be found.") from exc
         data = base64.b64encode(blob).decode()
-    return {"file_name": row.file_name, "file_type": row.file_type, "file_data": data}
+    # The portals open this as a blob: of this type on their own origin, so it
+    # is decided here, not read back from the row (see served_type).
+    return {
+        "file_name": row.file_name,
+        "file_type": served_type(row.file_name, data),
+        "file_data": data,
+    }
 
 
 @router.patch("/{material_id}", response_model=CourseMaterialOut)
@@ -338,18 +475,30 @@ async def update_material(
     # so a change to any of them re-sends the note.
     rescope = any(k in data and str(data[k] or "") != str(getattr(row, k) or "")
                   for k in ("section_id", "subject_id", "description", "title"))
+    was_shown, was_indexed = bool(row.visible_to_students), row.ai_status is not None
     for field, value in data.items():
         setattr(row, field, value)
-    if row.category in INDEXED_CATEGORIES and rescope:
-        row.ai_status = "pending"
+    # Sharing a note sends it to the AI; hiding it takes it back out.
+    change = _ai_index_change(row.category, shown=bool(row.visible_to_students),
+                              was_shown=was_shown, was_indexed=was_indexed, rescope=rescope)
+    if change == "send":
+        row.ai_status, row.ai_error = "pending", None
+    elif change == "forget":
+        row.ai_status, row.ai_error = None, None
     await db.flush()
     await db.refresh(row)
     out = CourseMaterialOut.model_validate(_ser(row))
     await db.commit()
-    if row.category in INDEXED_CATEGORIES and rescope:
+    if change == "send":
         background.add_task(
             index_note, get_settings(), session_factory(),
             material_id=str(row.id), school_id=str(active_school_id(principal)),
+            actor_user_id=str(principal.user_id), role=_role(principal),
+        )
+    elif change == "forget":
+        background.add_task(
+            forget_note, get_settings(), material_id=str(row.id),
+            school_id=str(active_school_id(principal)),
             actor_user_id=str(principal.user_id), role=_role(principal),
         )
     return out
@@ -371,6 +520,12 @@ async def reindex_material(
     if row is None:
         raise NotFoundError("Material not found")
     await _assert_mine(row, principal, db)
+    if not row.visible_to_students:
+        # The AI index is read by the students' tutor too (module docstring).
+        raise ValidationError(
+            "This note isn't shared with the class, so the AI doesn't read it. "
+            "Share it with the class first."
+        )
     row.ai_status = "pending"
     row.ai_error = None
     await db.flush()

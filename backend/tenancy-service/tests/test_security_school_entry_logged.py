@@ -39,12 +39,19 @@ def recorded(monkeypatch):
     monkeypatch.setattr(ctx, "SchoolRepository", lambda db: None)
     monkeypatch.setattr(ctx, "_office_loader", lambda *a: None)
     monkeypatch.setattr(ctx, "get_settings", lambda: None)
+
+    async def _login(_db, uid):
+        # The switch re-reads the login; here it is active and may be an admin.
+        return {"id": uid, "is_active": True, "is_superadmin": True}
+
+    monkeypatch.setattr(ctx, "_login_of", _login)
     return out
 
 
 def _who(*, superadmin=False, impersonator=None):
     return SimpleNamespace(user_id=str(uuid.uuid4()), email="x@example.com", school_id=None,
-                           is_superadmin=superadmin, impersonator=impersonator)
+                           is_superadmin=superadmin, impersonator=impersonator,
+                           expires_at=None)
 
 
 async def _switch(principal):

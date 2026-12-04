@@ -8,8 +8,10 @@ submission against another class's assignment (the handler was reached and
 failed only on payload validation, never on authorisation).
 
 These helpers narrow those two permissions to the caller's own section. Staff
-are unaffected: anyone holding ``LMS_MANAGE`` or ``SUBMISSION_READ`` teaches or
-runs the school and is meant to see across sections.
+are unaffected by them: anyone holding ``LMS_MANAGE`` or ``SUBMISSION_READ``
+teaches or runs the school. Reading other pupils' marks and work is narrowed
+for teachers separately, by ``assert_teaches``: a teacher sees their own
+classes' work, the principal and office the school's.
 
 The ERP tables live in the same database, so the student's section is read
 directly rather than through a cross-service call.
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 from skolar_common.exceptions import ForbiddenError
 from skolar_common.rbac import Permission, Principal
+from skolar_common.teacher_scope import my_section_ids, my_staff_id
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,3 +70,27 @@ async def assert_own_student_id(student_id: str, principal: Principal, db: Async
     student = await my_student_row(principal, db)
     if student is None or str(student.id) != str(student_id):
         raise ForbiddenError("You can only submit your own work.")
+
+
+async def assert_teaches(row, principal: Principal, db: AsyncSession, *, what: str) -> None:
+    """Refuse a teacher another class's marks or hand-ins.
+
+    ``SUBMISSION_READ`` is the staff gate on everyone's work, and every teacher
+    holds it school-wide, so a teacher could read the marks or the submissions
+    of any class by id. ``row`` is the course or mark sheet the work hangs off:
+    it is the teacher's when they own it (``teacher_id``) or it is for a section
+    they teach, the same rule the mark-sheet list applies. A row that is neither
+    (including one with no section and no owner) is refused: the failure has to
+    be "not yours", not the whole school. Non-teachers pass, as in
+    ``skolar_common.teacher_scope``.
+    """
+    mine = await my_section_ids(principal, db)
+    if mine is None:
+        return
+    section_id = getattr(row, "section_id", None)
+    if section_id is not None and str(section_id) in mine:
+        return
+    owner = getattr(row, "teacher_id", None)
+    if owner is not None and str(owner) == str(await my_staff_id(principal, db)):
+        return
+    raise ForbiddenError(f"That {what} isn't for a class you teach.")

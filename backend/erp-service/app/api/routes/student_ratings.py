@@ -21,6 +21,7 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends, Query
 from skolar_common.exceptions import ForbiddenError
 from skolar_common.rbac import Permission, Principal
+from skolar_common.teacher_scope import assert_section_in_scope, assert_student_in_scope
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -103,17 +104,18 @@ async def rating_card(db: AsyncSession, student_id) -> StudentRatingCard:
 @router.get("", response_model=StudentRatingCard)
 async def student_card(
     student_id: str = Query(...),
-    _: Principal = Depends(_read),
+    principal: Principal = Depends(_read),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> StudentRatingCard:
-    """One child's card, for staff."""
+    """One child's card, for staff (a teacher's own pupils)."""
+    await assert_student_in_scope(student_id, principal, db)
     return await rating_card(db, uuid.UUID(student_id))
 
 
 @router.get("/section/{section_id}", response_model=list[StudentRatingCard])
 async def section_cards(
     section_id: str,
-    _: Principal = Depends(_read),
+    principal: Principal = Depends(_read),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> list[StudentRatingCard]:
     """Every child in a section with their standing — the principal's overview.
@@ -121,8 +123,9 @@ async def section_cards(
     One pass over the section's ratings rather than a call per child: a class of
     forty would otherwise be forty round trips to draw one table. Children with
     no ratings yet are still listed, with an empty card, so the gap is visible
-    instead of the row simply being absent.
+    instead of the row simply being absent. A teacher reads their own sections.
     """
+    await assert_section_in_scope(section_id, principal, db)
     students = list((await db.execute(
         select(Student)
         .where(Student.section_id == uuid.UUID(section_id))
@@ -176,6 +179,9 @@ async def save_ratings(
     student_ids = {r.student_id for r in body.ratings}
     if len(student_ids) != 1:
         raise ForbiddenError("Save one student's card at a time.")
+    # A rating goes on the child's card, which families read: a teacher rates
+    # the pupils they teach, not any child in the school.
+    await assert_student_in_scope(next(iter(student_ids)), principal, db)
     student_id = uuid.UUID(next(iter(student_ids)))
 
     author = None

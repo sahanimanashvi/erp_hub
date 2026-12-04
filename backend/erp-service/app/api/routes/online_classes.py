@@ -351,6 +351,11 @@ async def update_online_class(
     for field in ("academic_year_id", "class_id", "section_id", "subject_id", "teacher_id"):
         if field in changes:
             changes[field] = _uuid(changes[field])
+    # Creating is held to the teacher's own sections; re-pointing an existing
+    # class at another section was not, and the class (with its join link)
+    # then shows on that section's live-classes screen.
+    if changes.get("section_id") is not None:
+        await assert_section_in_scope(changes["section_id"], principal, db)
     if "title" in changes:
         changes["title"] = str(changes["title"]).strip()
 

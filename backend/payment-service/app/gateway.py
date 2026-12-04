@@ -105,7 +105,13 @@ async def create_order(*, amount: Decimal, receipt: str, notes: dict[str, str]) 
         resp = await client.post(
             f"{_RAZORPAY_API}/orders",
             auth=(s.razorpay_key_id, s.razorpay_key_secret),
-            json={"amount": paise, "currency": "INR", "receipt": receipt[:40], "notes": notes},
+            # payment_capture=1: Razorpay captures the payment as soon as the bank
+            # authorises it. Nothing here captures by hand, and an authorised
+            # payment that is never captured is released back to the payer after
+            # a few days, so without this the money could go back after the
+            # invoice was marked paid.
+            json={"amount": paise, "currency": "INR", "receipt": receipt[:40], "notes": notes,
+                  "payment_capture": 1},
         )
         resp.raise_for_status()
         data = resp.json()
@@ -123,8 +129,11 @@ class GatewayPayment:
     currency: str
 
 
-# The states in which Razorpay holds the payer's money for us.
-PAID_STATUSES = ("captured", "authorized")
+# The state in which the payer's money is ours. "authorized" is not paid: the
+# bank has only put a hold on it, and an uncaptured hold is released back to the
+# payer after a few days. Orders are opened with automatic capture, so a payment
+# sits in "authorized" for moments; the payment.captured webhook records it.
+PAID_STATUSES = ("captured",)
 
 
 async def fetch_payment(payment_id: str) -> GatewayPayment:
@@ -213,20 +222,30 @@ def verify_webhook(*, raw_body: bytes, signature: str) -> bool:
 
 
 def parse_webhook(raw_body: bytes) -> dict:
-    """Pull the fields we act on out of a payment.captured webhook.
+    """Pull the fields we act on out of a payment.captured webhook, and out of
+    the refund.processed and payment.dispute.* ones (which carry the payment
+    too, beside their own refund or dispute entity).
 
     The invoice is found from ``order_id`` through our own payment_orders row,
     not from ``notes``: the order row is what binds a payment to one invoice,
     one school and one amount."""
     event = json.loads(raw_body)
-    entity = (event.get("payload", {}).get("payment", {}).get("entity", {}))
+    payload = event.get("payload", {}) or {}
+    entity = (payload.get("payment", {}) or {}).get("entity", {}) or {}
+    refund = (payload.get("refund", {}) or {}).get("entity", {}) or {}
+    dispute = (payload.get("dispute", {}) or {}).get("entity", {}) or {}
     paise = int(entity.get("amount", 0) or 0)
     return {
         "event": event.get("event", ""),
-        "payment_id": entity.get("id", "") or "",
+        "payment_id": entity.get("id", "") or refund.get("payment_id", "") or dispute.get("payment_id", "") or "",
         "order_id": entity.get("order_id", "") or "",
         "status": entity.get("status", "") or "",
         "amount_paise": paise,
         "amount": Decimal(paise) / 100,
         "currency": entity.get("currency", "") or "",
+        "refund_id": refund.get("id", "") or "",
+        "refund_amount": Decimal(int(refund.get("amount", 0) or 0)) / 100,
+        "dispute_id": dispute.get("id", "") or "",
+        "dispute_amount": Decimal(int(dispute.get("amount", 0) or 0)) / 100,
+        "dispute_reason": str(dispute.get("reason_description") or dispute.get("reason_code") or ""),
     }

@@ -92,6 +92,35 @@ as the repository holds them (LF).
 restarts; migrations run on the way up. `./erp rollback` goes back to
 `app.prev` (the database is not rolled back: restore a dump for that).
 
+### Automatic deploys (GitHub Actions)
+
+A push to main that passes CI runs `ssh skolar@<server> deploy <commit>` with
+GitHub's deploy key, whose `authorized_keys` entry forces `ci-receive`. The
+server does not take code from GitHub Actions. On a private repository on the
+Free plan, the key's secrets are readable by every branch's workflow. So
+`ci-receive` fetches main itself into `src.git` with a read-only key of its own,
+refuses a commit that is not on main, and deploys main's newest commit.
+
+One-time setup, as `skolar`:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C 'skolar-erp server (read-only)' -f ~/.ssh/github_erp_ro
+cat >> ~/.ssh/config <<'CFG'
+Host github-erp
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/github_erp_ro
+  IdentitiesOnly yes
+CFG
+# github.com's host keys, from GitHub's own API over https:
+curl -fsS https://api.github.com/meta | python3 -c \
+  'import json,sys; [print("github.com", k) for k in json.load(sys.stdin)["ssh_keys"]]' >> ~/.ssh/known_hosts
+git clone --bare --single-branch --branch main github-erp:<owner>/<repo>.git ~/skolar-erp/src.git
+```
+
+Add `~/.ssh/github_erp_ro.pub` to the repository as a deploy key **without**
+write access (`gh repo deploy-key add <file> --title …`, no `--allow-write`).
+
 ## Test data in a school
 
 `scripts/seed` fills one school with made-up data in every module: classes,

@@ -31,8 +31,9 @@ SUPER = Principal(user_id=str(uuid.uuid4()), role=Role.SUPERADMIN)
 def _plan(code="premium", name="ERP + Smart Board AI", active=True):
     return SimpleNamespace(
         code=code, name=name, description=None, price_monthly=0, price_per_student=False,
-        currency="INR", ai_enabled=True, ai_features=[], ai_monthly_tokens=0,
-        ai_user_monthly_tokens=0, ai_trial_chats=0, modules=None, active=active, sort=0,
+        # -1, not 0: "no limit" is explicit now (migration 0005); 0 is refused.
+        currency="INR", ai_enabled=True, ai_features=[], ai_monthly_tokens=-1,
+        ai_user_monthly_tokens=-1, ai_trial_chats=0, modules=None, active=active, sort=0,
     )
 
 

@@ -25,19 +25,19 @@ this service keeps neither.
 from __future__ import annotations
 
 import logging
-import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 from skolar_common.exceptions import AppError, ConflictError, NotFoundError
 from skolar_common.rbac import Permission, Principal
+from skolar_common.security import readable_password
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, get_tenant_db, require
 from app.models import Student
-from app.school_logins import create_login, made_up_address, reset_password
+from app.school_logins import assert_family_login, create_login, made_up_address, reset_password
 from app.student_access import membership_status_for
 
 log = logging.getLogger("skolar.student_logins")
@@ -47,15 +47,12 @@ router = APIRouter(prefix="/api/erp/student-logins", tags=["student-logins"])
 _manage = require(Permission.ERP_MANAGE)
 
 
-# A pupil types this on a phone, often with a teacher reading it out, so it is a
-# word and four digits ("Maple@4821") — the shape staff passwords already take
-# (tenancy's _temp_password) — not a 12-character random string.
-_PW_WORDS = ("Maple", "River", "Cedar", "Falcon", "Orbit", "Lotus", "Comet", "Harbor",
-             "Willow", "Summit", "Pebble", "Meadow", "Tiger", "Sparrow", "Coral", "Amber")
-
-
+# A pupil types this on a phone, often with a teacher reading it out, so it is
+# words and digits ("MapleTiger#4821"), the shape staff passwords take — not a
+# 12-character random string. It used to be one of 16 words and four digits:
+# about 17 bits, few enough to guess before the pupil changed it.
 def _temp_password() -> str:
-    return f"{secrets.choice(_PW_WORDS)}@{1000 + secrets.randbelow(9000)}"
+    return readable_password()
 
 
 class StudentLoginCreate(BaseModel):
@@ -184,6 +181,11 @@ async def create_student_login(
         email=email, password=password, full_name=_full(student) or "Student",
         school_id=str(school_id), made_up=made_up,
     )
+    if created.get("existed"):
+        # An existing login is linked only if it is a family's: typing a staff
+        # member's or the principal's email here used to tie THEIR login to the
+        # pupil, and "Generate new password" then reset it (app/school_logins.py).
+        await assert_family_login(db, created["id"], school_id)
     email = created["email"]
     user_id = created["id"]
     student.user_id = uuid.UUID(user_id)

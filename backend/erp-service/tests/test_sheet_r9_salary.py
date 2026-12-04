@@ -252,12 +252,19 @@ def test_a_loan_decision_reaches_the_employee(monkeypatch, before, to, told):
         sent.append(kw)
         return 1
 
+    async def nobody(*_a, **_k):
+        return None
+
     monkeypatch.setattr(loans, "notify_staff", notify_staff)
+    # The approver has no staff record of their own here, and the audit trail
+    # is not what this test is about (test_security_loan_and_leave_decisions).
+    monkeypatch.setattr(loans, "resolve_my_staff", nobody)
+    monkeypatch.setattr(loans, "record_audit", nobody)
     row = types.SimpleNamespace(id=uuid.uuid4(), staff_id=uuid.uuid4(), school_id=uuid.uuid4(), amount=12000, reason=None,
                                 installments=6, monthly_emi=2000, status=before, requested_at=date(2026, 11, 1),
                                 approved_at=None, approved_by=None, notes=None)
     body = types.SimpleNamespace(status=to, notes=None)
-    principal = types.SimpleNamespace(user_id=uuid.uuid4())
+    principal = types.SimpleNamespace(user_id=uuid.uuid4(), role=None)
     asyncio.run(loans.update_loan(str(row.id), body, principal, _LoanDb(row)))
     assert bool(sent) is told
     if told:

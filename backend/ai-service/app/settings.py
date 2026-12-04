@@ -90,6 +90,13 @@ class AiSettings(BaseServiceSettings):
     # this, requests degrade to the offline provider rather than failing, so a
     # budget overrun never takes a feature down mid-lesson.
     ai_monthly_budget_per_school: float = 0.0
+    # Token allowances for a school the control plane has not pushed a plan to
+    # yet, enforced when this server calls a provider directly (behind the
+    # gateway the control plane enforces the plan's own). They were absent, so
+    # such a school's AI was unmetered. Per month, per school and per person,
+    # the platform's plan defaults (control-plane app.policy). 0 = no cap.
+    ai_default_monthly_tokens: int = 5_000_000
+    ai_default_user_monthly_tokens: int = 200_000
     # --- Free trial (the four-chat gate) -------------------------------------
     # How many assistant chats one PERSON gets in one portal before the upgrade
     # prompt. Counted for the life of the account, not per day: the fifth
@@ -111,6 +118,24 @@ class AiSettings(BaseServiceSettings):
         """The trial limit that applies to one school; 0 means no gate."""
         exempt = {s.strip().lower() for s in self.ai_unmetered_school_ids.split(",") if s.strip()}
         return 0 if str(school_id).lower() in exempt else self.ai_free_chats_per_portal
+
+    # --- Per-person rate limits (app.api.ratelimit) -------------------------
+    # The plan caps what a school spends in a month; these cap how fast ONE
+    # signed-in person can spend it, so a script on one token cannot use the
+    # school's month in an afternoon. Generous on purpose: a real classroom
+    # should never meet them. Per user id, per minute and per day; 0 = off.
+    ai_user_per_minute: int = 20
+    ai_user_per_day: int = 300
+    # A lesson reads each step aloud, one call a step (up to 14 a lesson).
+    ai_speech_per_minute: int = 60
+    ai_speech_per_day: int = 2000
+    # The dearest call there is, and a lesson asks for at most two.
+    ai_picture_per_minute: int = 10
+    ai_picture_per_day: int = 60
+    # Marking runs under the teacher who set the task, once per hand-in, so a
+    # whole class submitting at the deadline counts against one teacher.
+    ai_grading_per_minute: int = 120
+    ai_grading_per_day: int = 2000
 
     # Cache TTL for identical prompts. Report §9: "repeated syllabus questions are
     # where the margin comes from at our price point."

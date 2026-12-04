@@ -12,7 +12,7 @@ from datetime import date, datetime
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from skolar_common.exceptions import AppError, ConflictError, NotFoundError, ValidationError
 from skolar_common.modules import MODULE_KEYS, MODULES
 from skolar_common.rbac import Principal
@@ -424,8 +424,10 @@ class PlanIO(BaseModel):
     currency: str = Field(default="INR", pattern="^[A-Z]{3}$")
     ai_enabled: bool = True
     ai_features: list[str] = Field(default_factory=list)
-    ai_monthly_tokens: int = Field(default=0, ge=0)
-    ai_user_monthly_tokens: int = Field(default=0, ge=0)
+    # Tokens a month; -1 = no limit. 0 is refused (_allowance): it used to
+    # mean "no limit", and a field left empty must not hand out unmetered AI.
+    ai_monthly_tokens: int = Field(default=policy.DEFAULT_MONTHLY_TOKENS, ge=-1)
+    ai_user_monthly_tokens: int = Field(default=policy.DEFAULT_USER_MONTHLY_TOKENS, ge=-1)
     ai_trial_chats: int = Field(default=0, ge=0, le=100)
     # ERP modules (skolar_common.modules); null = every module, [] = core ERP only.
     modules: list[str] | None = None
@@ -435,6 +437,13 @@ class PlanIO(BaseModel):
     # Out only, after a save: schools on the plan whose server could not be
     # reached, so the console can say so instead of claiming every school has it.
     push_failed: int = 0
+
+    @field_validator("ai_monthly_tokens", "ai_user_monthly_tokens")
+    @classmethod
+    def _allowance(cls, v: int) -> int:
+        if v == 0:
+            raise ValueError("Enter an allowance above 0, or -1 for no limit.")
+        return v
 
 
 def _plan_out(p: Plan, n: int = 0) -> PlanIO:
@@ -447,8 +456,9 @@ def _plan_out(p: Plan, n: int = 0) -> PlanIO:
         currency=p.currency,
         ai_enabled=p.ai_enabled,
         ai_features=list(p.ai_features or []),
-        ai_monthly_tokens=p.ai_monthly_tokens,
-        ai_user_monthly_tokens=p.ai_user_monthly_tokens,
+        # A row still holding the old 0 is enforced as the default (policy.effective).
+        ai_monthly_tokens=p.ai_monthly_tokens or policy.DEFAULT_MONTHLY_TOKENS,
+        ai_user_monthly_tokens=p.ai_user_monthly_tokens or policy.DEFAULT_USER_MONTHLY_TOKENS,
         ai_trial_chats=p.ai_trial_chats,
         modules=None if p.modules is None else list(p.modules),
         active=p.active,

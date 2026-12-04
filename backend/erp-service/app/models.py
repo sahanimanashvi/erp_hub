@@ -1252,8 +1252,9 @@ class CourseMaterial(TenantBase):
     # class and subject) — separates the teacher pages.
     category: Mapped[str] = mapped_column(String(24), default="resource", nullable=False)
     uploaded_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
-    # Off keeps a note for the teacher and the AI tools without handing it to the
-    # class. On by default: every resource and lesson plan was always visible.
+    # Off keeps a note for the teacher only: not the class, and not the AI index
+    # (course_materials.py). On by default: every resource and lesson plan was
+    # always visible.
     visible_to_students: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     # Whether the text reached the AI knowledge store:

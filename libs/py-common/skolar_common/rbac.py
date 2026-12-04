@@ -209,6 +209,10 @@ class Principal:
     # Such a session can only ever enter that school (see skolar_common.sites).
     bound_school: str | None = None
     site: str | None = None
+    # When the presented token stops working (its ``exp``, epoch seconds). The
+    # school switch mints a token that ends no later than this one, so trading
+    # tokens can narrow a session but never extend it (tenancy context/switch).
+    expires_at: int | None = None
 
     @property
     def is_superadmin(self) -> bool:

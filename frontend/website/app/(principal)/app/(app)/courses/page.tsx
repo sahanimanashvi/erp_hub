@@ -35,6 +35,7 @@ import { fetchAll, useClassSubjects } from "@principal/lib/academic-lists";
 import { PageTitle } from "@principal/components/shell/PageTitle";
 import { todayIso } from "@principal/lib/finance-ledger";
 import { compareClasses } from "@principal/lib/class-order";
+import { inlineType } from "@/lib/safe-file";
 
 // --- file helpers (base64 <-> blob) for study-material upload/download ---
 function fileToBase64(file: File): Promise<string> {
@@ -54,6 +55,17 @@ function b64ToBlob(b64: string, type: string): Blob {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Blob([bytes], { type: type || "application/octet-stream" });
+}
+/** Save a file to disk (the `download` attribute: never shown in the page). */
+function saveBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 function humanSize(n: number): string {
   if (!n) return "";
@@ -352,7 +364,16 @@ export default function CoursesPage() {
     const tab = window.open("", "_blank");
     try {
       const f = await api.courseMaterialFile(m.id);
-      const url = URL.createObjectURL(b64ToBlob(f.file_data, f.file_type));
+      // The tab is this portal's origin, so only a PDF or a photo is opened
+      // in it; anything else a teacher uploaded is saved instead, or an HTML
+      // or SVG file would run in the principal's session (lib/safe-file.ts).
+      const type = inlineType(f.file_type);
+      if (!type) {
+        tab?.close();
+        saveBlob(b64ToBlob(f.file_data, "application/octet-stream"), f.file_name || m.title);
+        return;
+      }
+      const url = URL.createObjectURL(b64ToBlob(f.file_data, type));
       if (tab) tab.location.href = url; else window.open(url, "_blank");
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
@@ -369,14 +390,7 @@ export default function CoursesPage() {
   async function downloadMaterial(m: CourseMaterial) {
     try {
       const f = await api.courseMaterialFile(m.id);
-      const url = URL.createObjectURL(b64ToBlob(f.file_data, f.file_type));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = f.file_name || m.title;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      saveBlob(b64ToBlob(f.file_data, f.file_type), f.file_name || m.title);
     } catch (e) {
       notify(errMsg(e));
     }

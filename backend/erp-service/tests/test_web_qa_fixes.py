@@ -223,11 +223,17 @@ def test_the_school_can_choose_the_student_s_password():
 
 
 def test_a_generated_student_password_is_easy_to_read_out():
+    # Two words, a symbol and four digits ("MapleTiger#4821"): read aloud
+    # easily, and about 31 bits rather than the old one word and four digits.
+    from skolar_common.security import PASSWORD_SYMBOLS, PASSWORD_WORDS
+    seen = set()
     for _ in range(50):
         pw = student_logins._temp_password()
-        word, digits = pw.split("@")
-        assert word in student_logins._PW_WORDS
-        assert digits.isdigit() and len(digits) == 4
+        words, symbol, digits = pw[:-5], pw[-5], pw[-4:]
+        assert symbol in PASSWORD_SYMBOLS and digits.isdigit()
+        assert any(words == a + b for a in PASSWORD_WORDS for b in PASSWORD_WORDS)
+        seen.add(pw)
+    assert len(seen) > 45
 
 
 # ── The runbook pass (QA-REPORT-Runbook-App 2026-09-28) ─────────────────────

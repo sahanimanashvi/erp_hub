@@ -29,6 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ai_context, board
+from app.api import ratelimit
 from app.api.deps import (
     active_school_id,
     current_principal,
@@ -160,7 +161,7 @@ async def board_config(
     }
 
 
-@router.post("/notes")
+@router.post("/notes", dependencies=[Depends(ratelimit.tools)])
 async def board_notes(
     body: ImageIn,
     p: Principal = Depends(_teacher),
@@ -184,7 +185,7 @@ async def board_notes(
     return board.notes_out(data, model)
 
 
-@router.post("/lookup")
+@router.post("/lookup", dependencies=[Depends(ratelimit.tools)])
 async def board_lookup(
     body: ImageIn,
     p: Principal = Depends(_teacher),

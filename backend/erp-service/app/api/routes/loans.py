@@ -5,12 +5,14 @@ from __future__ import annotations
 from datetime import date as date_cls
 
 from fastapi import APIRouter, Depends, status
-from skolar_common.exceptions import NotFoundError
-from skolar_common.rbac import Permission, Principal
+from skolar_common.audit import record_audit
+from skolar_common.exceptions import ConflictError, ForbiddenError, NotFoundError
+from skolar_common.rbac import Permission, Principal, Role
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import active_school_id, current_principal, get_tenant_db, require
+from app.api.self_link import resolve_my_staff
 from app.api.serialize import orm_to_dict as _ser
 from app.models import Staff, StaffLoan
 from app.schemas import StaffLoanCreate, StaffLoanOut, StaffLoanUpdate
@@ -20,6 +22,16 @@ router = APIRouter(prefix="/api/erp/hr/loans", tags=["loans"])
 
 _read = require(Permission.HR_READ)
 _edit = require(Permission.STAFF_WRITE)
+
+# Which status may follow which. A pending loan is approved or rejected; an
+# approved one is only closed. Any change used to be taken, so a loan already
+# paid out could be set back to "rejected" and payroll (hr.py _loan_emis, which
+# recovers approved and closed loans) stopped deducting it.
+_LOAN_STEPS = {"pending": {"approved", "rejected"}, "approved": {"closed"}}
+
+
+def _is_head(principal: Principal) -> bool:
+    return principal.role in (Role.PRINCIPAL, Role.SUPERADMIN)
 
 
 def _out(row: StaffLoan) -> StaffLoanOut:
@@ -95,14 +107,27 @@ async def update_loan(
     row = (await db.execute(select(StaffLoan).where(StaffLoan.id == loan_id))).scalar_one_or_none()
     if row is None:
         raise NotFoundError("Loan not found")
+    before = row.status
+    changed = bool(body.status) and body.status != before
+    if changed and body.status not in _LOAN_STEPS.get(before, set()):
+        raise ConflictError(f"This loan is already {before}; it cannot be {body.status} now")
+    # Whoever approves a loan is not the one borrowing it: the HR office could
+    # record a loan for themselves and approve it. A small school's principal
+    # may do both (there is nobody above them to ask).
+    if changed and body.status == "approved" and not _is_head(principal):
+        mine = await resolve_my_staff(db, principal)
+        if mine is not None and str(mine.id) == str(row.staff_id):
+            raise ForbiddenError("You cannot approve your own loan. Ask the principal or another member of the office.")
     if body.notes is not None:
         row.notes = body.notes
-    changed = bool(body.status) and body.status != row.status
-    if body.status:
+    if changed:
         row.status = body.status
         if body.status == "approved" and row.approved_at is None:
             row.approved_at = date_cls.today()
             row.approved_by = principal.user_id
+        await record_audit(db, school_id=row.school_id, actor_user_id=principal.user_id, action=f"loan.{row.status}",
+                           entity_type="staff_loan", entity_id=row.id,
+                           summary=f"Staff loan of {row.amount} ({row.installments} instalments) {before} -> {row.status}")
     out = _out(row)
     # Sheet round 9, BUG-125: approved, rejected or closed reaches the employee.
     if changed and row.status in ("approved", "rejected", "closed"):

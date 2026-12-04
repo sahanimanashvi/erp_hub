@@ -7,18 +7,58 @@ so authorization behaves identically everywhere. Services call
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .exceptions import ForbiddenError, UnauthorizedError
 from .rbac import Permission, Principal, Role
-from .security import TokenError, decode_token
+from .security import SESSIONS_ENDED_TTL, TokenError, decode_token, sessions_ended_key
 
 _bearer = HTTPBearer(auto_error=False)
+_log = structlog.get_logger("auth")
+# The methods the access_token cookie alone may authenticate (current_principal).
+_COOKIE_METHODS = frozenset({"GET", "HEAD"})
+
+
+# Ending a user's sessions early.
+#
+# An access token is signed and carries its own ``exp``; until then every
+# service accepted it whatever had happened to the account since. A password
+# change, a password reset or a cleared authenticator revoked the refresh
+# tokens but left each access token already handed out (and, before the school
+# switch stopped extending them, every token traded from it) working.
+# ``end_sessions`` records the second a user's sessions ended, and
+# ``current_principal`` refuses any token of theirs issued before it.
+#
+# It lives in Redis, not in a table: it only has to outlive the longest access
+# token (SESSIONS_ENDED_TTL), and every service already has Redis and checks it
+# here, so there is no migration and nothing to change per service. Like the
+# rate limiters it fails open: a Redis outage must not sign everyone out.
+async def end_sessions(redis, user_id: Any) -> None:
+    """Refuse every access token ``user_id`` holds right now, in every service."""
+    await redis.set(sessions_ended_key(user_id), str(int(time.time())), ex=SESSIONS_ENDED_TTL)
+
+
+async def _issued_before_sessions_ended(request: Request, claims: dict[str, Any]) -> bool:
+    state = getattr(getattr(request, "app", None), "state", None)
+    redis = getattr(state, "redis", None)
+    if redis is None:
+        return False
+    try:
+        ended = await redis.get(sessions_ended_key(claims.get("sub")))
+        # ``iat`` is whole seconds, and so is the mark: a token issued in the
+        # same second as the change still passes, so signing in again straight
+        # after a password change is never refused.
+        return ended is not None and int(claims.get("iat") or 0) < int(ended)
+    except Exception:  # noqa: BLE001 — fail open, as the rate limiters do
+        _log.warning("sessions_ended_check_unavailable")
+        return False
 
 # The ``module.action`` keys pages and ``can_access`` use, and the Permission
 # each one is enforced as. The principal portal's usePermissions()
@@ -67,6 +107,7 @@ def principal_from_claims(claims: dict[str, Any]) -> Principal:
         impersonator=str(claims["imp"]) if claims.get("imp") else None,
         bound_school=str(claims["bnd"]) if claims.get("bnd") else None,
         site=str(claims["site"]) if claims.get("site") else None,
+        expires_at=int(claims["exp"]) if claims.get("exp") is not None else None,
     )
 
 
@@ -86,10 +127,16 @@ def build_auth(*, secret: str, algorithm: str) -> AuthDeps:
         request: Request,
         creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
     ) -> Principal:
-        # Prefer Authorization header; fall back to the gateway-injected header
-        # or an httpOnly cookie so browser clients work without JS token handling.
+        # Prefer the Authorization header. The httpOnly cookie is taken only for
+        # GET and HEAD: what a browser fetches by itself, an <img src> or a
+        # download link to /api/files/... A cookie also rides along on a request
+        # another page makes, and SameSite=Lax lets every page on the same site
+        # (any *.skolarbot.com address) send it, so a POST, PUT, PATCH or
+        # DELETE carried by the cookie alone could be one the user never made.
+        # Those need the header, which only the portals' own code attaches
+        # (packages/shared-api apiFetch does on every call).
         token = creds.credentials if creds else None
-        if not token:
+        if not token and request.method in _COOKIE_METHODS:
             token = request.cookies.get("access_token")
         if not token:
             raise UnauthorizedError("Missing bearer token")
@@ -97,7 +144,10 @@ def build_auth(*, secret: str, algorithm: str) -> AuthDeps:
             claims = decode_token(token, secret=secret, algorithms=[algorithm])
         except TokenError as exc:
             raise UnauthorizedError("Invalid or expired token") from exc
-        return principal_from_claims(claims)
+        principal = principal_from_claims(claims)
+        if await _issued_before_sessions_ended(request, claims):
+            raise UnauthorizedError("This session has ended. Please sign in again.")
+        return principal
 
     def require(*perms: Permission):
         async def dep(principal: Principal = Depends(current_principal)) -> Principal:

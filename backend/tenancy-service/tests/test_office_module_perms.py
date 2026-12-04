@@ -82,6 +82,10 @@ async def test_the_grant_is_not_read_before_membership_is_confirmed(schools, mem
     assert calls == []
 
 
+async def _none_elsewhere() -> int:
+    return 0
+
+
 async def test_log_in_as_shows_the_teacher_with_their_office_modules(schools, memberships):
     school = await schools.create(name="Green Valley", slug="gvx")
     principal_id, teacher_id = str(uuid.uuid4()), str(uuid.uuid4())
@@ -91,7 +95,8 @@ async def test_log_in_as_shows_the_teacher_with_their_office_modules(schools, me
         actor_user_id=principal_id, actor_role=Role.PRINCIPAL, actor_email="p@school.edu",
         school_id=str(school.id), target_user_id=teacher_id,
         target_user={"id": teacher_id, "email": "t@school.edu",
-                     "is_active": True, "is_superadmin": False},
-        schools=schools, office=_loader(FEES, []),
+                     "is_active": True, "is_superadmin": False,
+                     "managed_by_school_id": str(school.id)},
+        schools=schools, office=_loader(FEES, []), other_schools=_none_elsewhere,
     )
     assert {p.value for p in FEES} <= _perms(token)

@@ -38,6 +38,25 @@ const ADMIN_APP = /^\/(?:super-admin|api|_next)(?:\/|$)/;
 // This app's own files (/skolarbot-lockup.webp, /favicon.ico). Not robots or
 // a sitemap: on a school's address those are its website's.
 const FILE = /\.(?:webp|png|jpe?g|svg|ico|gif|avif|woff2?|css|js|json|webmanifest|mp4|webm)$/i;
+// What next.config.mjs proxies to ANOTHER app: the school-site renderer
+// (/site-canvas, /site-preview) and, with one origin, the apps behind this one.
+// None of it belongs on the administrators' address. FILE alone let
+// /site-canvas/x.css?preview=<token> through there, and the renderer answered
+// with the school's draft stylesheet and script on the console's origin.
+// Case-insensitive, as Next matches rewrites (experimental.caseSensitiveRoutes
+// is off): /SITE-CANVAS/x.css reaches the renderer just the same.
+const PROXIED = /^\/(?:site-canvas|site-preview|ai-lab|master|ai-tutor|kids)(?:\/|$)/i;
+
+/** Is this a path next.config.mjs hands to another app? Encoded or not. */
+function proxiedPath(pathname: string): boolean {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // Malformed escapes: judge the path as it came.
+  }
+  return PROXIED.test(pathname) || PROXIED.test(decoded);
+}
 
 // The school-site app, where next.config.mjs finds it. SCHOOL_SITE_PROXY=off when
 // it does not run here (a local setup): a school's address then opens its sign-in.
@@ -51,11 +70,58 @@ function here(req: NextRequest, host: string): string {
   return `${proto}://${host}`;
 }
 
+/**
+ * The read-only preview runs in a sandbox: an opaque origin, never this one.
+ *
+ * /site-preview is a school's DRAFT, markup and script as written, served on
+ * the school's address, which is also its portal's origin. Without this, a
+ * draft's script opened in the "Preview" tab could read the portal's sign-in
+ * tokens from localStorage. The CSP `sandbox` (no allow-same-origin) keeps the
+ * script running, as on the live site, but in an origin of its own with none
+ * of the portal's storage or cookies. The frames that show it (SitePreview)
+ * only watch it load. Not /site-canvas: the editor drives that frame's DOM
+ * directly, which needs the same origin; a draft renders only on its own
+ * school's address instead (backend site.py, _check_preview_address).
+ *
+ * Proxied from here, not by next.config.mjs's rewrite: Next (15.5) drops
+ * next.config `headers()` on a rewrite to another server, so a header rule
+ * there never reached the browser. A middleware rewrite keeps its headers.
+ * Case-insensitive like Next's rewrites; an escaped prefix (/%73ite-preview)
+ * is refused rather than proxied unsandboxed.
+ */
+const PREVIEW = /^\/site-preview(?=\/|$)/i;
+const PREVIEW_SANDBOX = "sandbox allow-scripts allow-popups allow-forms";
+// The renderer's own fonts (next/font, under its /site-canvas asset prefix).
+// The sandboxed page's origin is opaque, so every font it asks for is
+// cross-origin, and a font is only used across origins with this header.
+const CANVAS_FONTS = /^\/site-canvas\/_next\/static\/media\//i;
+
+function schoolSiteProxy(pathname: string, search: string): NextResponse | null {
+  if (PREVIEW.test(pathname)) {
+    const res = NextResponse.rewrite(new URL(`${pathname.replace(PREVIEW, "") || "/"}${search}`, SCHOOL_SITE));
+    res.headers.set("Content-Security-Policy", PREVIEW_SANDBOX);
+    return res;
+  }
+  if (CANVAS_FONTS.test(pathname)) {
+    const res = NextResponse.rewrite(new URL(`${pathname.replace(/^\/site-canvas/i, "")}${search}`, SCHOOL_SITE));
+    res.headers.set("Access-Control-Allow-Origin", "*");
+    return res;
+  }
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (decoded !== pathname && PREVIEW.test(decoded)) return new NextResponse(null, { status: 404 });
+  return null;
+}
+
 export function middleware(req: NextRequest) {
-  if (!SUBDOMAINS) return NextResponse.next();
+  const { pathname, search } = req.nextUrl;
+  if (!SUBDOMAINS) return schoolSiteProxy(pathname, search) ?? NextResponse.next();
   const host = req.headers.get("host") ?? "";
   const site = siteOfHost(host);
-  const { pathname, search } = req.nextUrl;
   // The same answer on every address: index nothing (app/robots.ts).
   if (pathname === "/robots.txt") return NextResponse.next();
 
@@ -70,6 +136,8 @@ export function middleware(req: NextRequest) {
     if (PLATFORM_PAGES.test(pathname)) {
       return NextResponse.redirect(`${platformOrigin()}${pathname}${search}`);
     }
+    const proxied = schoolSiteProxy(pathname, search);
+    if (proxied) return proxied;
     if (SCHOOL_APP.test(pathname) || FILE.test(pathname)) return NextResponse.next();
     if (SCHOOL_SITE_OFF) return NextResponse.redirect(`${here(req, host)}/login`);
     // The school's public website. The proxy passes this Host on as
@@ -82,6 +150,9 @@ export function middleware(req: NextRequest) {
     // The console's own sign-in form knows nothing of authenticator codes; the
     // address's /login does (components/RealLogin.tsx).
     if (pathname === "/super-admin/login") return NextResponse.redirect(`${here(req, host)}/login`);
+    // Before FILE, so no file-like suffix gets a school's content (or any
+    // other app's) onto this origin; see PROXIED.
+    if (proxiedPath(pathname)) return new NextResponse(null, { status: 404 });
     if (ADMIN_APP.test(pathname) || FILE.test(pathname)) return NextResponse.next();
     return NextResponse.redirect(`${platformOrigin()}${pathname}${search}`);
   }

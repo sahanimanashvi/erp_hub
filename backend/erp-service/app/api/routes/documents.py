@@ -30,9 +30,11 @@ from fastapi import APIRouter, Depends, status
 from skolar_common.audit import record_audit
 from skolar_common.doc_render import render
 from skolar_common.doc_variables import DOCUMENT_TYPES, sample_context, variables_for
-from skolar_common.exceptions import ConflictError, NotFoundError
+from skolar_common.exceptions import ConflictError, ForbiddenError, NotFoundError
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Permission, Principal
+from skolar_common.teacher_scope import assert_student_in_scope, is_teacher, my_section_ids
+from sqlalchemy import false as sa_false
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +50,7 @@ from app.models import (
     DocumentTemplate,
     DocumentTemplateVersion,
     IssuedDocument,
+    Student,
 )
 from app.schemas import (
     DocumentIssueIn,
@@ -483,16 +486,41 @@ async def issue_document(
     return out
 
 
+async def _assert_may_read_issued(row: IssuedDocument, principal: Principal, db: AsyncSession) -> None:
+    """Who may open one issued document; ``list_issued`` filters by the same rule.
+
+    The register was open to every STUDENT_READ holder, every teacher and
+    staff login, whoever the document was about. A document about an employee
+    (experience letter, salary certificate) is HR's: HR_READ. A teacher opens
+    the documents of the pupils they teach and nothing else.
+    """
+    if row.subject_type == "staff" and not principal.has(Permission.HR_READ):
+        raise ForbiddenError("Staff documents are kept by HR.")
+    if is_teacher(principal):
+        if row.subject_type != "student":
+            raise ForbiddenError("You can open only your own pupils' documents.")
+        await assert_student_in_scope(row.subject_id, principal, db)
+
+
 @router.get("/documents", response_model=Page[IssuedDocumentOut])
 async def list_issued(
     pg: PaginationParams = Depends(),
     doc_type: str | None = None,
     subject_id: str | None = None,
-    _: Principal = Depends(require(Permission.STUDENT_READ)),
+    principal: Principal = Depends(require(Permission.STUDENT_READ)),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> Page[IssuedDocumentOut]:
-    """The document register: everything this school has issued."""
+    """The document register: everything this school has issued, less what the
+    caller may not open (``_assert_may_read_issued``)."""
     stmt = select(IssuedDocument)
+    if not principal.has(Permission.HR_READ):
+        stmt = stmt.where(IssuedDocument.subject_type != "staff")
+    mine = await my_section_ids(principal, db)
+    if mine is not None:
+        pupils = select(Student.id).where(Student.section_id.in_(mine))
+        stmt = stmt.where(
+            IssuedDocument.subject_type == "student", IssuedDocument.subject_id.in_(pupils)
+        ) if mine else stmt.where(sa_false())
     if doc_type:
         stmt = stmt.where(IssuedDocument.doc_type == doc_type)
     if subject_id:
@@ -510,7 +538,7 @@ async def list_issued(
 @router.get("/documents/{document_id}", response_model=IssuedDocumentOut)
 async def read_issued(
     document_id: str,
-    _: Principal = Depends(require(Permission.STUDENT_READ)),
+    principal: Principal = Depends(require(Permission.STUDENT_READ)),
     db: AsyncSession = Depends(get_tenant_db, scope="function"),
 ) -> IssuedDocumentOut:
     """One issued document, with the HTML it was issued as — the reprint.
@@ -523,6 +551,7 @@ async def read_issued(
     ).scalar_one_or_none()
     if row is None:
         raise NotFoundError("That document no longer exists")
+    await _assert_may_read_issued(row, principal, db)
     return issued_out(row, html=row.rendered_html)
 
 

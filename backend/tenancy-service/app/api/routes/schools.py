@@ -6,7 +6,6 @@ administrator login and everything is written to the platform activity log.
 from __future__ import annotations
 
 import os
-import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, status
@@ -15,6 +14,7 @@ from skolar_common import sites
 from skolar_common.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from skolar_common.pagination import Page, PaginationParams
 from skolar_common.rbac import Principal, Role
+from skolar_common.security import readable_password
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, NoInspectionAvailable
@@ -547,12 +547,14 @@ async def provision_admin(
 
 # --- Principal: provision a login for a staff member of their own school ---
 _MEMBER_ROLES = {Role.TEACHER.value, Role.ACCOUNTANT.value, Role.HR.value, Role.STAFF.value, Role.PARENT.value, Role.STUDENT.value}
-_PW_WORDS = ["Cedar", "Maple", "Willow", "Aspen", "Birch", "Cypress", "Juniper", "Laurel", "Orchid", "Sage"]
-
-
 def _temp_password() -> str:
-    """A short, readable temporary password, e.g. 'Maple@4821'."""
-    return f"{secrets.choice(_PW_WORDS)}@{secrets.randbelow(9000) + 1000}"
+    """A readable temporary password, e.g. 'MapleTiger#4821'.
+
+    It was one of ten words and four digits ('Maple@4821'), about 16 bits:
+    a leaked hash or a patient guesser got it. Now about 31 bits from the OS
+    random source (skolar_common.security.readable_password).
+    """
+    return readable_password()
 
 
 class MemberProvision(BaseModel):

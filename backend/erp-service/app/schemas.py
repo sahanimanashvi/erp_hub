@@ -2248,6 +2248,9 @@ class CourseMaterialCreate(BaseModel):
     subject_id: str | None = None
     title: str = Field(min_length=1, max_length=200)
     file_name: str = Field(min_length=1, max_length=255)
+    # What the uploader's browser said. Not stored: the server decides the type
+    # from the name and the bytes (course_materials.material_type), because the
+    # portals open the file as a blob of that type on their own origin.
     file_type: str = Field(min_length=1, max_length=100)
     file_size: int = Field(default=0, ge=0)
     file_data: str  # base64-encoded file bytes
@@ -2740,7 +2743,10 @@ class StaffLoanCreate(BaseModel):
 
 
 class StaffLoanUpdate(BaseModel):
-    status: str | None = None  # approved | rejected | closed
+    # approved | rejected | closed. Any string was taken, so a loan already paid
+    # out could be set back to "rejected" (or anything) and payroll stopped
+    # deducting it; which status may follow which is checked in loans.py.
+    status: str | None = Field(default=None, pattern=r"^(approved|rejected|closed)$")
     notes: str | None = None
 
 

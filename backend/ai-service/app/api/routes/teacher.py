@@ -15,6 +15,7 @@ from skolar_common.rbac import Permission, Principal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ai_context
+from app.api import ratelimit
 from app.api.deps import active_school_id, get_governor, get_provider, get_tenant_db, require
 from app.governor import Governor
 from app.llm import LLMProvider
@@ -68,7 +69,7 @@ class GenerateOut(BaseModel):
     model: str
 
 
-@router.post("/generate", response_model=GenerateOut)
+@router.post("/generate", response_model=GenerateOut, dependencies=[Depends(ratelimit.tools)])
 async def generate_draft(
     body: GenerateIn,
     principal: Principal = Depends(_author),

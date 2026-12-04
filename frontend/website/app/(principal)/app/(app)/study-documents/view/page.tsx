@@ -13,6 +13,7 @@ import { PageTitle } from "@principal/components/shell/PageTitle";
 import { useAcademicCascade } from "@principal/lib/filters";
 import { bulkMessage, deleteEach } from "@principal/lib/bulk";
 import { useClassSubjects, useSectionIndex } from "@principal/lib/academic-lists";
+import { inlineType, webLink } from "@/lib/safe-file";
 
 type DocKind = "Text" | "PDF" | "Image" | "Youtube" | "File";
 const TYPE_BADGE: Record<DocKind, string> = {
@@ -112,9 +113,19 @@ export default function ViewStudyDocumentPage() {
     setBusyId(m.id);
     try {
       const f = await api.courseMaterialFile(m.id);
-      if (f.file_type === "text/uri-list") { window.open(b64ToText(f.file_data), "_blank", "noopener"); return; }
-      const url = URL.createObjectURL(b64ToBlob(f.file_data, f.file_type));
-      if (download) {
+      if (f.file_type === "text/uri-list") {
+        // Only an http(s) address: the text is the uploader's, and a
+        // javascript: one would run on this page (lib/safe-file.ts).
+        const link = webLink(b64ToText(f.file_data));
+        if (link) window.open(link, "_blank", "noopener");
+        else notify("That link is not a web address, so it was not opened.");
+        return;
+      }
+      // A blob: opened here is this portal's origin, so only a PDF or a photo
+      // is shown; anything else is saved, never rendered (lib/safe-file.ts).
+      const type = inlineType(f.file_type);
+      const url = URL.createObjectURL(b64ToBlob(f.file_data, type ?? "application/octet-stream"));
+      if (download || !type) {
         const a = document.createElement("a"); a.href = url; a.download = f.file_name || m.file_name; document.body.appendChild(a); a.click(); a.remove();
       } else {
         window.open(url, "_blank", "noopener");
