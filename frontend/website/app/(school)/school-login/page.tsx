@@ -10,6 +10,7 @@ export default function SchoolLoginPage() {
   return (
     <main className="min-h-screen bg-haze px-4 py-14 sm:py-20">
       <RealLogin />
+      <p className="mt-3 text-center text-xs text-slate-500">Updated 4 Dec 2026</p>
     </main>
   );
 }
