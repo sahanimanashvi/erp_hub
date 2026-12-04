@@ -11,6 +11,9 @@
 #
 # tests/portals and tests/security are live tests against a running stack and
 # are not run here.
+#
+# Exit status: 0 when every suite passed, 1 when any failed (they are listed
+# at the end). A suite with no tests collected counts as passed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export PYTHONPATH="$ROOT/libs/py-common${PYTHONPATH:+:$PYTHONPATH}"
