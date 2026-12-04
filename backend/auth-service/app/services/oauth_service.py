@@ -31,8 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from jose import jwt
-from jose.exceptions import JOSEError
+import jwt  # PyJWT
 from skolar_common.exceptions import NotFoundError, UnauthorizedError
 
 from app.settings import AuthSettings
@@ -80,28 +79,34 @@ def _decode(id_token: str, jwks: dict, *, audience: str, label: str,
         raise UnauthorizedError(f"Invalid {label} token")
     try:
         kid = jwt.get_unverified_header(id_token).get("kid")
-    except (JOSEError, ValueError, TypeError, AttributeError) as exc:
+    except (jwt.PyJWTError, ValueError, TypeError, AttributeError) as exc:
         raise UnauthorizedError(f"Invalid {label} token") from exc
     candidates = [k for k in keys if isinstance(k, dict) and (kid is None or k.get("kid") == kid)]
     if not candidates:
         raise UnauthorizedError(f"Invalid {label} token")
-    try:
-        return jwt.decode(
-            id_token, {"keys": candidates}, algorithms=["RS256"],
-            audience=audience,
-            issuer=list(issuer) if issuer is not None and not isinstance(issuer, str) else issuer,
-            options={
-                "verify_signature": True, "verify_aud": True, "verify_exp": True,
-                "verify_iss": True, "require_aud": True, "require_exp": True,
-                "require_iss": True,
-                # We hold no access token to compare an at_hash against.
-                "verify_at_hash": False,
+    issuers = list(issuer) if issuer is not None and not isinstance(issuer, str) else issuer
+    # Each candidate key in turn: with no `kid`, any published key may be the
+    # one that signed it. Only a bad signature moves on to the next key; any
+    # other failure (expired, wrong audience or issuer) is final.
+    bad_signature: Exception | None = None
+    for candidate in candidates:
+        try:
+            key = jwt.PyJWK(candidate, algorithm="RS256")
+            return jwt.decode(
+                id_token, key, algorithms=["RS256"],
+                audience=audience, issuer=issuers,
                 # A few seconds of clock skew between us and the provider.
-                "leeway": 30,
-            },
-        )
-    except (JOSEError, ValueError, TypeError, KeyError) as exc:
-        raise UnauthorizedError(f"Invalid {label} token") from exc
+                leeway=30,
+                options={
+                    "verify_signature": True, "verify_aud": True, "verify_exp": True,
+                    "verify_iss": True, "require": ["aud", "exp", "iss"],
+                },
+            )
+        except jwt.InvalidSignatureError as exc:
+            bad_signature = exc
+        except (jwt.PyJWTError, ValueError, TypeError, KeyError) as exc:
+            raise UnauthorizedError(f"Invalid {label} token") from exc
+    raise UnauthorizedError(f"Invalid {label} token") from bad_signature
 
 
 async def verify_google(id_token: str, *, client_id: str,

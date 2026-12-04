@@ -16,7 +16,7 @@ os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
 from datetime import UTC, datetime, timedelta  # noqa: E402
 
 from app import trial  # noqa: E402
-from jose import jwt  # noqa: E402
+import jwt  # noqa: E402  (PyJWT)
 from skolar_common.rbac import Principal  # noqa: E402
 
 SECRET = "test-secret-key-0123456789abcdef"

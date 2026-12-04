@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt  # PyJWT
 
 
 def _prehash(plain: str) -> bytes:
@@ -64,8 +64,12 @@ def create_token(
 def decode_token(token: str, *, secret: str, algorithms: list[str]) -> dict[str, Any]:
     """Decode and verify. Raises ``TokenError`` on any failure."""
     try:
-        return jwt.decode(token, secret, algorithms=algorithms)
-    except JWTError as exc:  # pragma: no cover - thin wrapper
+        # `iat` is not checked against this server's clock (python-jose, used
+        # before, never did): the token is our own, signed, and a server whose
+        # clock runs a moment behind the one that issued it must not refuse it
+        # as "not yet valid". Signature, `exp`, `sub` and `jti` are checked.
+        return jwt.decode(token, secret, algorithms=algorithms, options={"verify_iat": False})
+    except jwt.PyJWTError as exc:  # pragma: no cover - thin wrapper
         raise TokenError(str(exc)) from exc
 
 

@@ -26,7 +26,7 @@ from types import SimpleNamespace
 import pytest
 import structlog
 from fastapi.testclient import TestClient
-from jose import jwt
+import jwt  # PyJWT
 
 REPO = Path(__file__).resolve().parents[3]
 SERVER = REPO / "backend" / "server.py"

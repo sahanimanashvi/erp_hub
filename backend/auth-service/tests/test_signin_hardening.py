@@ -14,12 +14,12 @@ import time
 import uuid
 
 import httpx
+import jwt  # PyJWT
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
-from jose import jwk, jwt
-from jose.exceptions import JOSEError
+from jwt.algorithms import RSAAlgorithm
 from skolar_common.exceptions import (
     AppError,
     ForbiddenError,
@@ -47,14 +47,10 @@ def _rsa_pair() -> tuple[bytes, dict]:
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     )
-    public_pem = key.public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    public_jwk = jwk.construct(public_pem, algorithm="RS256").to_dict()
+    # As a provider publishes it: kty/n/e, plus kid, use and alg.
+    public_jwk = {k: v for k, v in RSAAlgorithm.to_jwk(key.public_key(), as_dict=True).items()
+                  if k in ("kty", "n", "e")}
     public_jwk.update({"kid": "k1", "use": "sig", "alg": "RS256"})
-    if isinstance(public_jwk.get("n"), bytes):
-        public_jwk["n"] = public_jwk["n"].decode()
-        public_jwk["e"] = public_jwk["e"].decode()
     return private_pem, public_jwk
 
 
@@ -96,11 +92,11 @@ class FakeProviderHTTP:
         if url == "https://oauth2.googleapis.com/tokeninfo":
             try:
                 claims = jwt.decode(
-                    (params or {}).get("id_token", ""), {"keys": [PROVIDER_JWK]},
+                    (params or {}).get("id_token", ""), jwt.PyJWK(PROVIDER_JWK),
                     algorithms=["RS256"],
-                    options={"verify_aud": False, "verify_iss": False, "verify_at_hash": False},
+                    options={"verify_aud": False, "verify_iss": False},
                 )
-            except JOSEError:
+            except jwt.PyJWTError:
                 return _Resp(400, {"error": "invalid_token"})
             return _Resp(200, {k: (str(v).lower() if isinstance(v, bool) else v)
                                for k, v in claims.items()})
