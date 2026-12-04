@@ -3,9 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "dependencies": {
-    "zod": "^3.23.0"
+  "exports": {
+    ".": "./src/index.ts"
   },
   "peerDependencies": {
     "@tanstack/react-query": "^5.56.0"
