@@ -1,0 +1,37 @@
+# The services Skolar ERP needs on a developer's machine, in Docker:
+# Postgres, Redis and an MQTT broker, published on 127.0.0.1 only.
+# Driven by scripts/local.sh (up / down); its settings are in .env beside this
+# file, which `bash scripts/local.sh setup` writes (git-ignored).
+name: ${LOCAL_STACK_NAME:-skolar-local}
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: .env
+    ports: ["127.0.0.1:${PG_PORT:-5535}:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, on an empty database: the app's own non-superuser role.
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    env_file: .env
+    ports: ["127.0.0.1:${REDIS_PORT:-6390}:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 3s
+      retries: 20
+  mqtt:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports: ["127.0.0.1:${MQTT_PORT:-1885}:1883"]
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+volumes:
+  pgdata:

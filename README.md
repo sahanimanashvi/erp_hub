@@ -58,28 +58,53 @@ Each service is a FastAPI package named `app` with its own `alembic/`.
 
 ## Run locally
 
-From the repo root:
+Needs Docker, Python 3.13, Node 24 (pnpm 9.12 is fetched if missing). From the
+repo root; on Windows, in Git Bash:
 
 ```bash
-bash scripts/local.sh setup    # once: venvs + node packages
-bash scripts/local.sh start    # website http://localhost:3000, backend :8000
+bash scripts/local.sh setup      # once: local settings, .venv, node packages
+bash scripts/local.sh up         # Postgres, Redis, MQTT in Docker (scripts/local/compose.yaml)
+bash scripts/local.sh migrate    # every service's tables
+bash scripts/local.sh seed       # a made-up school, Green Valley, with test logins
+bash scripts/local.sh backend    # API on http://127.0.0.1:8000 (one terminal)
+bash scripts/local.sh web        # website on http://localhost:3000 (another terminal)
 ```
 
-The backend uses the database its `.env` names: if that is production, local runs
-change production data.
+`bash scripts/local.sh` alone lists every command (`web-dev` for hot reload,
+`status`, `down`, ...). `setup` writes `scripts/local/.env` and `backend/.env`
+(git-ignored) with new random local passwords and secrets; other ports go to
+setup, e.g. `BACKEND_PORT=8010 WEB_PORT=3001 bash scripts/local.sh setup`.
+
+Each school has its own address, and browsers send every `*.localhost` name to
+your machine:
+
+| Address | Sign in as (password `skolar123`, local only) |
+|---|---|
+| `http://green-valley.localhost:3000/login` | `principal@greenvalley.edu`, `teacher@demo.skolarbot.com`, `parent@demo.skolarbot.com`, `student@demo.skolarbot.com` |
+| `http://superadmin.localhost:3000/login` | `superadmin@skolarbot.com` (asks you to set up an authenticator app) |
+
+Mail is off unless you put Microsoft Graph settings (`GRAPH_*`) in a `.env` at the
+repo root; with them, local runs send real e-mail. Never point a local backend at
+the production database.
 
 ## Tests
 
 ```bash
-cd backend/<service> && pytest       # each service's suite
-cd libs/py-common && pytest          # the shared library
+bash scripts/ci/test-backend.sh               # every backend suite, as CI runs them
+bash scripts/ci/test-backend.sh erp-service   # one service
+pnpm --dir frontend/website exec tsc --noEmit # the website's type check
 ```
 
 `tests/portals/` holds live tests against running portals (see its README).
 
+## CI/CD
+
+`.github/workflows/ci.yml` checks every push (Ruff, the backend suites, the
+website's type check, a secret scan). Every push to `main` that passes is
+deployed to production automatically, so work on a branch and merge a pull
+request. How production runs: `deploy/README.md`.
+
 ## Docs
 
-- Repo-root `CLAUDE.md`: ports, running, deploying, rules.
-- `../docs/` (index in `../docs/README.md`); deploying in `../docs/DEPLOYMENT.md`
-  (a push to `main` runs `.github/workflows/deploy.yml` → `scripts/deploy.sh`).
-- `docs/` here: live classroom, multi-server, smart-board API, data-flow diagram.
+- `deploy/README.md`: production on one server (Docker), backups, updates.
+- `docs/`: school subdomains, live classroom, multi-server, smart-board API, data-flow diagram.

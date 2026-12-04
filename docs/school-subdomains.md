@@ -86,15 +86,18 @@ addresses for those.
 
 ## Trying it locally
 
-`infra/local.sh` builds the website with `NEXT_PUBLIC_SCHOOL_SUBDOMAINS=1`,
-`NEXT_PUBLIC_PORTAL_DOMAIN=localhost:3000` and `SCHOOL_SITE_PROXY=off`, where `off`
-means no school-site runs and a school's `/` opens its sign-in page.
-`backend/.env` has `SCHOOL_SUBDOMAINS=1`. Browsers send every `*.localhost` name
-to this machine, with no DNS or hosts file:
+`scripts/local.sh web` builds the website with `NEXT_PUBLIC_SCHOOL_SUBDOMAINS=1`,
+`NEXT_PUBLIC_PORTAL_DOMAIN=localhost:3000`, `NEXT_PUBLIC_ADMIN_SUBDOMAIN=superadmin`
+and `SCHOOL_SITE_PROXY=off`, where `off` means no school-site runs and a school's
+`/` opens its sign-in page. The `backend/.env` that `scripts/local.sh setup` writes
+has `SCHOOL_SUBDOMAINS=1`. Browsers send every `*.localhost` name to this machine,
+with no DNS or hosts file:
 
 - `http://<slug>.localhost:3000/login`: a school's sign-in page
-- `http://admin.localhost:3000/login`: the super admin's sign-in
-- `http://localhost:3000/login`: the platform's sign-in
+- `http://superadmin.localhost:3000/login`: the super admin's sign-in
+
+The platform's own address (`http://localhost:3000`) has no sign-in here: the
+platform's marketing site is a separate repository.
 
 ## Not covered yet
 

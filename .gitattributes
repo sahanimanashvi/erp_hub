@@ -1,0 +1,7 @@
+# Shell scripts run on Linux (the server, containers) and in Git Bash: they must
+# keep LF line endings even in a Windows checkout with core.autocrlf=true, or
+# bash stops at the first line with "$'\r': command not found".
+*.sh             text eol=lf
+deploy/erp       text eol=lf
+deploy/ci-receive text eol=lf
+scripts/local/** text eol=lf
