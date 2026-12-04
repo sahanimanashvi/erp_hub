@@ -1,7 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ArrowRight, Eye, EyeOff, KeyRound, Loader2, Lock, School, ShieldCheck, Smartphone, User, UserRound } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AnimatePresence, LazyMotion, MotionConfig, domAnimation, m, useReducedMotion } from "motion/react";
+import {
+  AlertCircle, ArrowLeft, ArrowRight, Eye, EyeOff, KeyRound, LayoutGrid, Loader2, Lock, School, ShieldCheck,
+  Smartphone, User, UserRound, Users,
+} from "lucide-react";
+import type { ReactNode } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { LOGIN_ERRORS, PORTAL_REFUSAL, loginErrorMessage, portalUrl, safeReturnPath } from "@skolar/ui";
 import { portals, type Portal } from "@/lib/portals";
@@ -166,6 +171,178 @@ function schoolOptions(memberships: Membership[]): Option[] {
   return out;
 }
 
+// ── The card's look ─────────────────────────────────────────────────────────
+// Brand tokens only (@skolar/config/tailwind): blue for links and focus, the
+// orange accent for the one action on each step, navy ink for text.
+
+/** Lucide's default is 24px; the form's icons are 18px. (Tailwind has no h-4.5.) */
+const icon = "size-[18px] shrink-0";
+const fieldIcon = `pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 ${icon}`;
+const label = "block text-sm font-semibold text-slate-700";
+/** A field the error is about: a red edge as well as the message under it. */
+const invalid = "aria-[invalid=true]:border-rose-300 aria-[invalid=true]:focus:ring-rose-50";
+const primary =
+  "mt-6 inline-flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-accent-400 to-accent-500 text-base font-semibold text-white shadow-[0_16px_36px_-16px_rgba(248,80,0,.75)] transition-[transform,filter,box-shadow] duration-150 ease-out hover:brightness-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 active:scale-[.97] active:duration-75 disabled:cursor-wait disabled:opacity-70 disabled:active:scale-100";
+const link =
+  "rounded-md font-semibold text-brand-600 transition-colors duration-150 hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 focus-visible:ring-offset-2";
+const back = `${link} mt-5 inline-flex items-center gap-1.5 self-start text-sm`;
+
+// ── Motion ──────────────────────────────────────────────────────────────────
+// frontend-atlas "Tech snappy" preset (motion-principles #21): short, out-quint,
+// small travel. Sign-in is product UI: one entrance, one step change, no more.
+const MOTION = {
+  ease: [0.22, 1, 0.36, 1] as const, // out-quint
+  step: 0.32, // s, the card resizing between steps
+  enter: 0.24, // s, a step coming in; it leaves in 0.75x that
+  distance: 6, // px
+};
+
+/**
+ * The page's one entrance, in CSS: it runs from the first paint, before the
+ * page's JavaScript has loaded, so the card is never hidden waiting for it.
+ * Reduced motion keeps the fade and drops the travel.
+ */
+const enter =
+  "animate-in fade-in slide-in-from-bottom-1.5 fill-mode-both duration-500 [animation-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:slide-in-from-bottom-0";
+
+/**
+ * The panel's surface: brand navy with two static pools of the brand blues
+ * (frontend-atlas backgrounds #1, dark variant: pools darker than the text over
+ * them) and a still grain tile on top (#3) so the gradient does not band.
+ */
+const MESH = [
+  "radial-gradient(60% 55% at 88% 8%, rgba(0, 84, 248, 0.55), transparent 70%)", // brand-600, top right
+  "radial-gradient(60% 60% at 6% 100%, rgba(0, 54, 170, 0.8), transparent 72%)", // brand-700, bottom left
+  "radial-gradient(40% 40% at 40% 45%, rgba(26, 108, 248, 0.16), transparent 70%)", // brand-500, a lift behind the headline
+].join(", ");
+const GRAIN =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='256' height='256'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")";
+
+/**
+ * The card's body between steps (password -> authenticator code -> portal
+ * choice). The card's height follows its content on a zero-bounce spring and
+ * the new step comes in as the old one leaves, so the card changes rather than
+ * jumps. Height is animated on a wrapper (not a scale), so text never
+ * stretches; it clips only while it moves, so focus rings are not cut off.
+ */
+function StepFrame({ step, children }: { step: string; children: ReactNode }) {
+  const reduce = useReducedMotion();
+  const inner = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number | "auto">("auto");
+  const [moving, setMoving] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = inner.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const travel = reduce ? 0 : MOTION.distance;
+  return (
+    <m.div
+      initial={false}
+      animate={{ height }}
+      transition={reduce ? { duration: 0 } : { type: "spring", visualDuration: MOTION.step, bounce: 0 }}
+      onAnimationStart={() => setMoving(true)}
+      onAnimationComplete={() => setMoving(false)}
+      // Clip only the bottom edge, the one that moves: overflow-hidden would also
+      // cut the tiles' rings and the fields' focus rings at the sides.
+      className={moving ? "[clip-path:inset(-12px_-12px_0_-12px)]" : undefined}
+    >
+      <div ref={inner} className="flex flex-col">
+        <AnimatePresence mode="wait" initial={false}>
+          <m.div
+            key={step}
+            className="flex flex-col"
+            initial={{ opacity: 0, y: travel, filter: reduce ? "blur(0px)" : "blur(2px)" }}
+            animate={{ opacity: 1, y: 0, filter: "blur(0px)", transitionEnd: { filter: "none" } }}
+            exit={{ opacity: 0, y: -travel / 2, transition: { duration: MOTION.enter * 0.75, ease: MOTION.ease } }}
+            transition={{ duration: MOTION.enter, ease: MOTION.ease }}
+          >
+            {children}
+          </m.div>
+        </AnimatePresence>
+      </div>
+    </m.div>
+  );
+}
+
+/** A message the visitor must read: announced, and tied to the field it is about. */
+function Alert({ id, children }: { id?: string; children: ReactNode }) {
+  return (
+    <p id={id} role="alert" className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm leading-snug text-rose-700">
+      <AlertCircle aria-hidden className="mt-px size-4 shrink-0" />
+      <span>{children}</span>
+    </p>
+  );
+}
+
+/**
+ * The left half from lg up: who this sign-in is for, on the brand's navy. The
+ * lockup's lettering is navy too, so here the mark sits on a white tile and the
+ * name is set as text. Phones get the lockup above the card instead.
+ */
+function BrandPanel({ site, schoolName }: { site: Site; schoolName: string | null | undefined }) {
+  const admin = site.kind === "admin";
+  const headline = admin
+    ? "Skolar administrators"
+    : site.kind === "school" && schoolName
+      ? `Welcome to ${schoolName}`
+      : "Your whole school, one sign-in.";
+  const lede = admin
+    ? "For the platform's administrators. Schools sign in at their own address."
+    : "Sign in once and we open the portal your account belongs to.";
+  return (
+    <aside
+      className="relative hidden overflow-hidden bg-brand-900 p-12 text-white lg:flex lg:flex-col lg:justify-between xl:p-16"
+      style={{ backgroundImage: MESH }}
+    >
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 opacity-[0.07] [background-size:256px_256px]"
+        style={{ backgroundImage: GRAIN }}
+      />
+
+      <div className={`relative flex items-center gap-3 ${enter} [animation-delay:60ms]`}>
+        <span className="grid size-12 place-items-center rounded-2xl bg-white shadow-lift-sm">
+          <img src="/skolarbot-mark-portal.png" width={384} height={384} alt="" className="size-8" />
+        </span>
+        <span>
+          <span className="block text-lg font-bold tracking-tight">Skolar Bot</span>
+          <span className="block text-[11px] font-semibold uppercase tracking-[0.2em] text-brand-100">Education. Empowered.</span>
+        </span>
+      </div>
+
+      <div className={`relative max-w-md ${enter} [animation-delay:120ms]`}>
+        <h2 className="text-balance text-4xl font-bold leading-[1.15] tracking-tight xl:text-[2.75rem]">{headline}</h2>
+        <p className="mt-4 text-pretty text-base leading-relaxed text-brand-100">{lede}</p>
+        {admin ? null : (
+          <ul className="mt-10 space-y-5">
+            {[
+              { Icon: Users, text: "Principals, staff, students and parents all sign in here." },
+              { Icon: LayoutGrid, text: "One account, the right portal: no addresses to remember." },
+            ].map(({ Icon, text }) => (
+              <li key={text} className="flex items-start gap-3.5">
+                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white/10 ring-1 ring-white/15">
+                  <Icon aria-hidden className="size-5 text-brand-100" />
+                </span>
+                <span className="pt-2 text-[15px] leading-snug text-white/90">{text}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <p className={`relative flex items-center gap-2 text-sm text-brand-100 ${enter} [animation-delay:180ms]`}>
+        <ShieldCheck aria-hidden className={icon} />
+        Your data is secure with us. We never share your information.
+      </p>
+    </aside>
+  );
+}
+
 export function RealLogin() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -184,6 +361,9 @@ export function RealLogin() {
   // Set once the password is right for an account that needs its authenticator.
   const [mfa, setMfa] = useState<SecondFactor | null>(null);
   const [otp, setOtp] = useState("");
+  // Caps Lock, read from the password field's key events: a wrong password with
+  // it on reads as a forgotten one.
+  const [caps, setCaps] = useState(false);
 
   // The portal the visitor was trying to open (/app sends ?portal=principal).
   // Set, sign-in opens that portal or refuses — it never quietly opens another.
@@ -366,300 +546,315 @@ export function RealLogin() {
     }
   }
 
+  const eyebrow = choice ? "Choose a portal" : mfa ? "Two-step sign-in" : site.kind === "admin" ? "Administrators" : "Sign in";
+  const heading =
+    site.kind === "school" ? schoolName || "School ERP" : site.kind === "admin" ? "Skolar administrators" : "School ERP";
+  const intro =
+    site.kind === "school" && schoolName === null
+      ? "No school uses this address. Check the address your school gave you."
+      : site.kind === "admin"
+        ? "For the platform's administrators. Schools sign in at their own address."
+        : wanted
+          ? `Sign in to open the ${portalLabel(wanted)}.`
+          : site.kind === "school"
+            ? `Sign in with the account ${schoolName || "your school"} gave you.`
+            : "Sign in with the account your school gave you. We open your portal.";
+  // The error, when there is one, describes the fields of the step showing it.
+  const described = error ? { "aria-invalid": true, "aria-describedby": "login-error" } : {};
+
+  // Which body the card shows; StepFrame animates between them.
+  const step = choice ? "choice" : mfa ? "mfa" : "password";
+
   return (
-    <div className="mx-auto w-full max-w-[1040px]">
-      <div className="text-center">
-        <img
-          src="/skolarbot-lockup.webp"
-          width={1683}
-          height={344}
-          decoding="async"
-          alt="Skolar Bot"
-          className="mx-auto h-auto w-56 max-w-[75%]"
-        />
-      </div>
+    // Motion's DOM-animation features only (LazyMotion + m): the smallest
+    // bundle that can animate height and presence. reducedMotion="user" drops
+    // the travel when the visitor asks for less motion.
+    <LazyMotion features={domAnimation} strict>
+      <MotionConfig reducedMotion="user">
+        <div className="grid min-h-screen lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+          <BrandPanel site={site} schoolName={schoolName} />
 
-      <div className="mx-auto mt-7 max-w-[560px]">
-        {/* ── School ERP: a real account ── */}
-        <form
-          onSubmit={mfa && !choice ? submitCode : submit}
-          className="flex h-full flex-col rounded-3xl border border-slate-200/70 bg-gradient-to-b from-white to-slate-50 p-6 shadow-lift transition duration-300 hover:shadow-lift-lg sm:p-8"
-        >
-          <h2 className="text-xl font-bold text-ink-900">
-            {site.kind === "school" ? schoolName || "School ERP" : site.kind === "admin" ? "Skolar administrators" : "School ERP"}
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            {site.kind === "school" && schoolName === null
-              ? "No school uses this address. Check the address your school gave you."
-              : site.kind === "admin"
-                ? "For the platform's administrators. Schools sign in at their own address."
-                : wanted
-                  ? `Sign in to open the ${portalLabel(wanted)}.`
-                  : site.kind === "school"
-                    ? `Sign in with the account ${schoolName || "your school"} gave you.`
-                    : "Sign in with the account your school gave you. We open your portal."}
-          </p>
+          <div className="flex flex-col px-4 py-10 sm:px-6 sm:py-14 lg:px-12">
+            <div className="mx-auto flex w-full max-w-[440px] flex-1 flex-col justify-center">
+              <img
+                src="/skolarbot-lockup.webp"
+                width={1683}
+                height={344}
+                decoding="async"
+                alt="Skolar Bot"
+                className={`mx-auto mb-8 h-auto w-52 max-w-[70%] lg:hidden ${enter}`}
+              />
 
-          {choice ? (
-            <>
-              {choice.refusal ? (
-                <p role="alert" className="mt-5 rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{choice.refusal}</p>
-              ) : null}
-              <p className="mt-5 text-sm text-slate-700">
-                Signed in as <span className="font-semibold text-ink-900">{choice.name}</span>. Where do you want to go?
-              </p>
-              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {choice.options.map((p) => (
-                  <PortalTile
-                    key={`${p.slug}:${p.school?.slug ?? ""}`}
-                    title={p.name.split(" · ")[0]!}
-                    caption={p.school?.name ?? p.role}
-                    icon={p.slug === "principal" ? <School className="h-5 w-5" /> : p.slug === "super-admin" ? <ShieldCheck className="h-5 w-5" /> : <UserRound className="h-5 w-5" />}
-                    tone={TONES[Math.max(0, portals.findIndex((x) => x.slug === p.slug)) % TONES.length]!}
-                    selected={false}
-                    onPick={() => {
-                      if (!p.school) return open(p, choice.pair, choice.portalUrls, next);
-                      setBusy(true);
-                      goToSchool(p, choice.pair, choice.server, email.trim()).catch((err) => {
-                        setChoice(null);
-                        setPassword("");
-                        setError(err instanceof Error ? err.message : "Sign-in failed. Please try again.");
-                        setBusy(false);
-                      });
-                    }}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setChoice(null);
-                  setPassword("");
-                }}
-                className="mt-4 self-start text-sm font-semibold text-brand-600 hover:text-brand-700"
+              {/* ── School ERP: a real account ── */}
+              <form
+                onSubmit={mfa && !choice ? submitCode : submit}
+                noValidate
+                className={`flex flex-col rounded-3xl border border-slate-200/70 bg-white p-6 shadow-lift sm:p-8 ${enter}`}
               >
-                Use a different account
-              </button>
-            </>
-          ) : mfa ? (
-            <>
-              {mfa.setup ? (
-                <>
-                  <p className="mt-5 text-sm text-slate-700">
-                    <span className="font-semibold text-ink-900">Set up two-step sign-in.</span> Scan this with
-                    Google Authenticator, Microsoft Authenticator or any authenticator app. It then shows a new
-                    6-digit code every 30 seconds.
-                  </p>
-                  {mfa.uri ? (
-                    <div className="mt-4 flex justify-center">
-                      <div className="rounded-2xl border border-slate-200 bg-white p-3">
-                        <QRCodeSVG value={mfa.uri} size={184} level="M" aria-label="QR code for your authenticator app" />
+                <p className="inline-flex items-center gap-1.5 self-start rounded-full bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700">
+                  {mfa && !choice ? <Smartphone aria-hidden className="size-3.5" /> : <Lock aria-hidden className="size-3.5" />}
+                  {eyebrow}
+                </p>
+                <h1 className="mt-3 text-balance text-2xl font-bold tracking-tight text-ink-900">{heading}</h1>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-500">{intro}</p>
+
+                <StepFrame step={step}>
+                  {choice ? (
+                    <>
+                      {choice.refusal ? <Alert>{choice.refusal}</Alert> : null}
+                      <p className="mt-5 text-sm text-slate-700">
+                        Signed in as <span className="font-semibold text-ink-900">{choice.name}</span>. Where do you want to go?
+                      </p>
+                      <div className="mt-4 grid grid-cols-2 gap-3">
+                        {choice.options.map((p) => (
+                          <PortalTile
+                            key={`${p.slug}:${p.school?.slug ?? ""}`}
+                            title={p.name.split(" · ")[0]!}
+                            caption={p.school?.name ?? p.role}
+                            icon={p.slug === "principal" ? <School className="size-5" /> : p.slug === "super-admin" ? <ShieldCheck className="size-5" /> : <UserRound className="size-5" />}
+                            tone={TONES[Math.max(0, portals.findIndex((x) => x.slug === p.slug)) % TONES.length]!}
+                            selected={false}
+                            onPick={() => {
+                              if (!p.school) return open(p, choice.pair, choice.portalUrls, next);
+                              setBusy(true);
+                              goToSchool(p, choice.pair, choice.server, email.trim()).catch((err) => {
+                                setChoice(null);
+                                setPassword("");
+                                setError(err instanceof Error ? err.message : "Sign-in failed. Please try again.");
+                                setBusy(false);
+                              });
+                            }}
+                          />
+                        ))}
                       </div>
-                    </div>
-                  ) : null}
-                  {mfa.secret ? (
-                    <p className="mt-3 text-center text-xs text-slate-500">
-                      Can&apos;t scan it? Add this key by hand:{" "}
-                      <code className="select-all break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[13px] text-ink-900">
-                        {mfa.secret.replace(/(.{4})/g, "$1 ").trim()}
-                      </code>
-                    </p>
-                  ) : null}
-                </>
-              ) : (
-                <p className="mt-5 text-sm text-slate-700">
-                  Enter the 6-digit code your authenticator app shows for this account.
-                </p>
-              )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChoice(null);
+                          setPassword("");
+                        }}
+                        className={back}
+                      >
+                        <ArrowLeft aria-hidden className="size-4" /> Use a different account
+                      </button>
+                    </>
+                  ) : mfa ? (
+                    <>
+                      {mfa.setup ? (
+                        <>
+                          <p className="mt-5 text-sm leading-relaxed text-slate-700">
+                            <span className="font-semibold text-ink-900">Set up two-step sign-in.</span> Scan this with
+                            Google Authenticator, Microsoft Authenticator or any authenticator app. It then shows a new
+                            6-digit code every 30 seconds.
+                          </p>
+                          {mfa.uri ? (
+                            <div className="mt-4 flex justify-center">
+                              <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-lift-sm">
+                                <QRCodeSVG value={mfa.uri} size={184} level="M" aria-label="QR code for your authenticator app" />
+                              </div>
+                            </div>
+                          ) : null}
+                          {mfa.secret ? (
+                            <p className="mt-3 text-center text-xs leading-relaxed text-slate-500">
+                              Can&apos;t scan it? Add this key by hand:{" "}
+                              <code className="select-all break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[13px] text-ink-900">
+                                {mfa.secret.replace(/(.{4})/g, "$1 ").trim()}
+                              </code>
+                            </p>
+                          ) : null}
+                        </>
+                      ) : (
+                        <p className="mt-5 text-sm text-slate-700">
+                          Enter the 6-digit code your authenticator app shows for this account.
+                        </p>
+                      )}
 
-              <label className="mt-5 block text-sm font-semibold text-slate-700" htmlFor="login-otp">
-                {mfa.setup ? "Code from the app" : "Authenticator code"}
-              </label>
-              <div className="relative mt-1.5">
-                <Smartphone className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  id="login-otp"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  autoFocus
-                  maxLength={7}
-                  value={otp}
-                  onChange={(e) => {
-                    setOtp(e.target.value.replace(/[^\d ]/g, ""));
-                    setError("");
-                  }}
-                  placeholder="123 456"
-                  className={`${field} tracking-[0.3em]`}
-                />
-              </div>
+                      <label className={`mt-5 ${label}`} htmlFor="login-otp">
+                        {mfa.setup ? "Code from the app" : "Authenticator code"}
+                      </label>
+                      <div className="relative mt-1.5">
+                        <Smartphone aria-hidden className={fieldIcon} />
+                        <input
+                          id="login-otp"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          autoFocus
+                          maxLength={7}
+                          value={otp}
+                          onChange={(e) => {
+                            setOtp(e.target.value.replace(/[^\d ]/g, ""));
+                            setError("");
+                          }}
+                          placeholder="123 456"
+                          {...described}
+                          className={`${field} ${invalid} text-base tracking-[0.3em]`}
+                        />
+                      </div>
 
-              {error ? (
-                <p role="alert" className="mt-3 rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{error}</p>
-              ) : null}
+                      {error ? <Alert id="login-error">{error}</Alert> : null}
 
-              <button
-                type="submit"
-                disabled={busy}
-                className="mt-5 inline-flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-accent-400 to-accent-500 py-3.5 text-base font-semibold text-white shadow-[0_16px_36px_-16px_rgba(248,80,0,.75)] transition hover:brightness-95 disabled:opacity-70"
-              >
-                {busy ? (
-                  <>
-                    <Loader2 className="h-4.5 w-4.5 animate-spin" /> Checking…
-                  </>
-                ) : (
-                  <>
-                    {mfa.setup ? "Turn on and sign in" : "Verify"} <ArrowRight className="h-4.5 w-4.5" />
-                  </>
+                      <button type="submit" disabled={busy} aria-busy={busy} className={primary}>
+                        {busy ? (
+                          <>
+                            <Loader2 aria-hidden className={`${icon} animate-spin`} /> Checking…
+                          </>
+                        ) : (
+                          <>
+                            {mfa.setup ? "Turn on and sign in" : "Verify"} <ArrowRight aria-hidden className={icon} />
+                          </>
+                        )}
+                      </button>
+                      <button type="button" onClick={forgetSecondFactor} className={back}>
+                        <ArrowLeft aria-hidden className="size-4" /> Use a different account
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <label className={`mt-6 ${label}`} htmlFor="login-email">
+                        Email
+                      </label>
+                      <div className="relative mt-1.5">
+                        <User aria-hidden className={fieldIcon} />
+                        <input
+                          id="login-email"
+                          type="email"
+                          autoComplete="username"
+                          value={email}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            setError("");
+                          }}
+                          placeholder="you@school.edu"
+                          {...described}
+                          className={`${field} ${invalid}`}
+                        />
+                      </div>
+
+                      <div className="mt-4 flex items-baseline justify-between gap-3">
+                        <label className={label} htmlFor="login-password">
+                          Password
+                        </label>
+                        <a href="/forgot-password" className={`${link} text-sm`}>
+                          Forgot password?
+                        </a>
+                      </div>
+                      <div className="relative mt-1.5">
+                        <Lock aria-hidden className={fieldIcon} />
+                        <input
+                          id="login-password"
+                          type={show ? "text" : "password"}
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            setError("");
+                          }}
+                          onKeyDown={(e) => setCaps(e.getModifierState("CapsLock"))}
+                          onKeyUp={(e) => setCaps(e.getModifierState("CapsLock"))}
+                          onBlur={() => setCaps(false)}
+                          placeholder="Enter password"
+                          {...described}
+                          className={`${field} ${invalid} pr-14`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShow((v) => !v)}
+                          aria-label={show ? "Hide password" : "Show password"}
+                          aria-pressed={show}
+                          className="absolute right-1.5 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-lg text-slate-500 transition-colors duration-200 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300"
+                        >
+                          {show ? <EyeOff aria-hidden className={icon} /> : <Eye aria-hidden className={icon} />}
+                        </button>
+                      </div>
+                      {caps ? (
+                        <p className="mt-2 text-xs font-medium text-amber-700" aria-live="polite">
+                          Caps Lock is on.
+                        </p>
+                      ) : null}
+
+                      {error ? <Alert id="login-error">{error}</Alert> : null}
+
+                      <button type="submit" disabled={busy} aria-busy={busy} className={primary}>
+                        {busy ? (
+                          <>
+                            <Loader2 aria-hidden className={`${icon} animate-spin`} /> Signing in…
+                          </>
+                        ) : (
+                          <>
+                            Sign in <ArrowRight aria-hidden className={icon} />
+                          </>
+                        )}
+                      </button>
+
+                      {wanted ? (
+                        <p className="mt-4 text-center text-sm text-slate-500">
+                          Not the {portalLabel(wanted)}?{" "}
+                          <button type="button" onClick={forgetWanted} className={link}>
+                            Open my own portal instead
+                          </button>
+                        </p>
+                      ) : site.kind === "admin" ? null : (
+                        // The brand panel says this from lg up.
+                        <p className="mt-4 text-center text-sm text-slate-500 lg:hidden">
+                          Principals, staff, students and parents all sign in here.
+                        </p>
+                      )}
+
+                      {site.kind === "platform" ? (
+                        // Straight to a school's own sign-in page, for someone who knows
+                        // its address. Not a <form>: this sits inside the sign-in form.
+                        <div className="mt-6 border-t border-slate-100 pt-5">
+                          <label className={label} htmlFor="school-code">
+                            Or go to your school&apos;s sign-in page
+                          </label>
+                          <div className="mt-1.5 flex gap-2">
+                            <div className="relative flex-1">
+                              <School aria-hidden className={fieldIcon} />
+                              <input
+                                id="school-code"
+                                value={code}
+                                onChange={(e) => setCode(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key !== "Enter") return;
+                                  e.preventDefault();
+                                  goToCode();
+                                }}
+                                placeholder="School code, e.g. green-valley"
+                                autoCapitalize="none"
+                                className={field}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={goToCode}
+                              className="h-12 shrink-0 rounded-xl border border-slate-200 bg-white px-5 text-sm font-semibold text-ink-800 transition-colors duration-200 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300"
+                            >
+                              Go
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </StepFrame>
+
+                {/* Accounts are made by the school (or, for a school's principal,
+                    by Skolar): there is no sign-up or contact page on this site. */}
+                {site.kind === "admin" ? null : (
+                  <p className="mt-6 flex items-center gap-2 border-t border-slate-100 pt-5 text-sm text-slate-500">
+                    <KeyRound aria-hidden className="size-4 shrink-0" /> No account? Ask your school&apos;s office.
+                  </p>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={forgetSecondFactor}
-                className="mt-4 self-start text-sm font-semibold text-brand-600 hover:text-brand-700"
-              >
-                Use a different account
-              </button>
-            </>
-          ) : (
-            <>
-              <label className="mt-5 block text-sm font-semibold text-slate-700" htmlFor="login-email">
-                Email
-              </label>
-              <div className="relative mt-1.5">
-                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  id="login-email"
-                  type="email"
-                  autoComplete="username"
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    setError("");
-                  }}
-                  placeholder="you@school.edu"
-                  className={field}
-                />
-              </div>
+              </form>
 
-              <label className="mt-4 block text-sm font-semibold text-slate-700" htmlFor="login-password">
-                Password
-              </label>
-              <div className="relative mt-1.5">
-                <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  id="login-password"
-                  type={show ? "text" : "password"}
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value);
-                    setError("");
-                  }}
-                  placeholder="Enter password"
-                  className={`${field} pr-12`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShow((v) => !v)}
-                  aria-label={show ? "Hide password" : "Show password"}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-50 hover:text-slate-600"
-                >
-                  {show ? <EyeOff className="h-4.5 w-4.5" /> : <Eye className="h-4.5 w-4.5" />}
-                </button>
-              </div>
-
-              <div className="mt-2 flex justify-end">
-                <a href="/forgot-password" className="text-sm font-semibold text-brand-600 hover:text-brand-700">
-                  Forgot password?
-                </a>
-              </div>
-
-              {error ? (
-                <p role="alert" className="mt-3 rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{error}</p>
-              ) : null}
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="mt-5 inline-flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-accent-400 to-accent-500 py-3.5 text-base font-semibold text-white shadow-[0_16px_36px_-16px_rgba(248,80,0,.75)] transition hover:brightness-95 disabled:opacity-70"
-              >
-                {busy ? (
-                  <>
-                    <Loader2 className="h-4.5 w-4.5 animate-spin" /> Signing in…
-                  </>
-                ) : (
-                  <>
-                    Sign In <ArrowRight className="h-4.5 w-4.5" />
-                  </>
-                )}
-              </button>
-
-              {wanted ? (
-                <p className="mt-4 text-center text-xs text-slate-400">
-                  Not the {portalLabel(wanted)}?{" "}
-                  <button type="button" onClick={forgetWanted} className="font-semibold text-brand-600 hover:text-brand-700">
-                    Open my own portal instead
-                  </button>
-                </p>
-              ) : site.kind === "admin" ? null : (
-                <p className="mt-4 text-center text-xs text-slate-400">
-                  Principals, staff, students and parents all sign in here.
-                </p>
-              )}
-
-              {site.kind === "platform" ? (
-                // Straight to a school's own sign-in page, for someone who knows
-                // its address. Not a <form>: this sits inside the sign-in form.
-                <div className="mt-5 border-t border-slate-100 pt-4">
-                  <label className="block text-sm font-semibold text-slate-700" htmlFor="school-code">
-                    Or go to your school&apos;s sign-in page
-                  </label>
-                  <div className="mt-1.5 flex gap-2">
-                    <input
-                      id="school-code"
-                      value={code}
-                      onChange={(e) => setCode(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key !== "Enter") return;
-                        e.preventDefault();
-                        goToCode();
-                      }}
-                      placeholder="School code, e.g. green-valley"
-                      autoCapitalize="none"
-                      className={field}
-                    />
-                    <button
-                      type="button"
-                      onClick={goToCode}
-                      className="shrink-0 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-ink-800 transition hover:bg-slate-50"
-                    >
-                      Go
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-            </>
-          )}
-
-          <div className="mt-auto border-t border-slate-100 pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-              {/* Accounts are made by the school (or, for a school's principal,
-                  by Skolar): there is no sign-up or contact page on this site. */}
-              {site.kind === "admin" ? null : (
-                <p className="inline-flex items-center gap-1.5 text-slate-500">
-                  <KeyRound className="h-4 w-4" /> No account? Ask your school&apos;s office.
-                </p>
-              )}
+              <p className={`mx-auto mt-6 flex max-w-[18rem] items-start gap-2 text-xs leading-relaxed text-slate-500 lg:hidden ${enter} [animation-delay:120ms]`}>
+                <ShieldCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-brand-500" />
+                <span>Your data is secure with us. We never share your information.</span>
+              </p>
             </div>
           </div>
-        </form>
-
-      </div>
-
-      <p className="mt-6 flex items-center justify-center gap-2 text-center text-xs text-slate-400">
-        <ShieldCheck className="h-4 w-4 shrink-0 text-brand-500" />
-        Your data is secure with us. We never share your information.
-      </p>
-    </div>
+        </div>
+      </MotionConfig>
+    </LazyMotion>
   );
 }

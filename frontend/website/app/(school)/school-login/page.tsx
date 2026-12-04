@@ -8,7 +8,8 @@ import { RealLogin } from "@/components/RealLogin";
  */
 export default function SchoolLoginPage() {
   return (
-    <main className="min-h-screen bg-haze px-4 py-14 sm:py-20">
+    // RealLogin lays out the page: the brand panel and the card beside it.
+    <main className="min-h-screen bg-haze">
       <RealLogin />
     </main>
   );
