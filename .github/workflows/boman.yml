@@ -1,0 +1,50 @@
+# Skolar ERP: Boman.ai scan (boman-cli), kept apart from CI so its result
+# does not mark a CI run as failed and it can be re-run on its own.
+#
+# The scans set up for the project in the Boman dashboard (SAST, SCA,
+# secrets, ...) run here and their results go to Boman. Skipped, with a note,
+# until its two secrets are set. It is not part of the deploy.
+#
+# Secrets (repository): BOMAN_PROJECT_TOKEN and BOMAN_CUSTOMER_TOKEN (the
+# Boman.ai project's tokens). Actions are pinned to a commit; the comment
+# names the release.
+name: Boman.ai scan
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boman-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boman:
+    name: Boman.ai scan
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The tokens come from the repository secrets, so no boman.yaml is
+      # committed; which scans run is set for the project in the Boman
+      # dashboard. boman-cli runs each scanner in Docker, which the runner's
+      # user may use without sudo. Exit codes: 1 server, 2 tokens, 3 Docker,
+      # 4 configuration, 5 the project's SLA failed the build.
+      - name: Run the scan
+        env:
+          BOMAN_PROJECT_TOKEN: ${{ secrets.BOMAN_PROJECT_TOKEN }}
+          BOMAN_CUSTOMER_TOKEN: ${{ secrets.BOMAN_CUSTOMER_TOKEN }}
+        run: |
+          if [ -z "$BOMAN_PROJECT_TOKEN" ] || [ -z "$BOMAN_CUSTOMER_TOKEN" ]; then
+            echo "::notice title=Boman.ai scan skipped::Set the BOMAN_PROJECT_TOKEN and BOMAN_CUSTOMER_TOKEN repository secrets to run it."
+            exit 0
+          fi
+          pipx run --spec boman-cli==2.7.0 boman-cli -a run \
+            -at "$BOMAN_PROJECT_TOKEN" -ct "$BOMAN_CUSTOMER_TOKEN"
