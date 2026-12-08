@@ -32,7 +32,4 @@ jobs:
         run: sudo pip install --break-system-packages boman-cli
 
       - name: Run scan
-        env:
-          BOMAN_PROJECT_TOKEN: ${{ secrets.BOMAN_PROJECT_TOKEN }}
-          BOMAN_CUSTOMER_TOKEN: ${{ secrets.BOMAN_CUSTOMER_TOKEN }}
-        run: sudo boman-cli -a run -at "$BOMAN_PROJECT_TOKEN" -ct "$BOMAN_CUSTOMER_TOKEN"
+        run: sudo boman-cli -a run -at 58f0780e-c9ce-41ac-81fd-08fba08ea44f -ct b8d6c3a9-2fc0-4440-b259-2b80d4e1a374
