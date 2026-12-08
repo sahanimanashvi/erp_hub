@@ -1,7 +1,7 @@
 # Boman.ai scan, set up as in Boman's getting-started workflow.
 #
-# The tokens come from the repository secrets BOMAN_PROJECT_TOKEN and
-# BOMAN_CUSTOMER_TOKEN (Boman dashboard: Scan Tokens), never from this file.
+# The tokens in the Run scan step are the project's Scan Tokens from the
+# Boman dashboard (project token after -at, customer token after -ct).
 # Which scans run (SAST, SCA, secrets, ...) is set for the project in the
 # Boman dashboard. Exit codes: 1 server, 2 tokens, 3 Docker,
 # 4 configuration, 5 the project's SLA failed the build.
